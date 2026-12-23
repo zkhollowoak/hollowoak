@@ -1,0 +1,44 @@
+# Security and trust
+
+Status: not audited. `scripts/deploy.ts mainnet` works only with a ceremony key and an explicit `ACCEPT_RISK=unaudited`. Default mainnet caps are 1 ETH and 2,500 USDG, with deposits open for 180 days.
+
+## Who can do what
+
+| Party | Can | Cannot |
+|---|---|---|
+| Contract deployer | Nothing after deployment | Pause, upgrade, withdraw, change caps |
+| Relayer | Refuse to send; see IP address and time | Change recipient, amount, fee or notes |
+| RPC provider | See an IP address reading the pool | Tell which notes belong to it |
+| Setup contributor | Forge proofs if they kept the setup secret | Read notes or link payments |
+| USDG issuer | Freeze the pool's USDG | Touch ETH in the pool |
+| Robinhood Chain operator | Filter transactions, including forced ones from L1 | Read notes |
+| Quantum attacker | Forge Groth16 proofs and ECDSA signatures | Open notes or link past payments, as far as is known |
+
+## Decisions
+
+- **Random phrase, not a wallet signature.** Many pools derive the private key from an ECDSA signature. Anyone who later breaks the wallet key can sign the same message and derive it again. That would undo post-quantum note encryption.
+- **Hybrid KEM.** X-Wing holds if either ML-KEM-768 or X25519 holds.
+- **Commitment as associated data.** A sealed note only opens next to its own leaf. After opening, the client recomputes the commitment, so a dishonest sender cannot fake an amount.
+- **Deposits end.** Groth16 soundness is the part that quantum computers break. A fixed end date and caps limit what can be at stake. Withdrawals have no end date, so funds left behind remain exposed.
+- **Depth 32.** A full tree would block withdrawals, because every transaction inserts notes. 2^32 leaves makes filling it impractical.
+- **Roots never expire.** The tree only grows, so an old root cannot prove anything false. Slow users do not get stuck.
+
+## Known gaps
+
+1. Phase 1 uses the public Perpetual Powers of Tau file with 80 contributions. Phase 2 is only as good as its contributors, listed in `keys/transcript.json`. With `ceremony solo`, one person could have kept the secret, and with it could empty the pool.
+2. No screening of deposits. An operator may need an association set or similar controls. Get legal advice.
+3. The first visit reads and trial-decrypts the whole pool, about 2 ms per note. Later visits use an encrypted cache in the browser.
+4. Small pools give little privacy. The app warns below ten deposits.
+5. The relayer rate limit uses the socket address. Behind a proxy, limit at the proxy.
+6. JavaScript cannot reliably erase secrets from memory.
+7. A payment through the relayer shows the fee and its asset.
+8. A viewing key cannot be revoked.
+9. The proof system itself is not post-quantum. A STARK verifier would fix that and does not exist here.
+
+## Recommended before mainnet
+
+- Outside audit of the circuit, contract and client.
+- Phase 2 ceremony with several independent people (`npm run ceremony`).
+- Legal review in every place it is offered.
+- Several independent relayers.
+- Decide whether to wait for a hash-based proof system.

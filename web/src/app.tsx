@@ -1,0 +1,737 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { formatUnits, isAddress, parseUnits, type PublicClient } from 'viem';
+import {
+  ETH, codeWords, commitment, decodeCode, decodeRequest, decodeViewKey, encodeCode, encodeRequest, encodeViewKey, keysFromPhrase,
+  makeReceipt, newPhrase, receiptMatches, receiptSigner, signReceipt, signerWords, validPhrase,
+  type Hex, type Keys, type Note, type PayRequest, type PaymentCode, type ViewKeys,
+} from '../../sdk/crypto.ts';
+import { Scanner } from '../../sdk/scan.ts';
+import { buildTransaction, chooseNotes, type OwnedNote, type Request } from '../../sdk/transact.ts';
+import {
+  approve, clientOf, connect, explain, findWallets, loadDeployment, mintTest, ownRelayer, publicBalance, relayerInfo, sendDirect, sendRelayed,
+  setOwnRelayer, testWallet, type Deployment, type Found, type RelayerInfo, type Wallet,
+} from './net.ts';
+import { Footer, Logo, mount } from './shared.tsx';
+import { browserStore } from './store.ts';
+import { dropVault, hasVault, openVault, saveVault } from './vault.ts';
+
+const artifacts = { wasm: '/circuit/transact.wasm', zkey: '/circuit/transact.zkey' };
+
+type Symbol_ = 'USDG' | 'ETH';
+const DECIMALS = { USDG: 6, ETH: 18 };
+const show = (v: bigint, s: Symbol_) => {
+  const [a, b = ''] = formatUnits(v, DECIMALS[s]).split('.');
+  return `${a.replace(/\B(?=(\d{3})+$)/g, ',')}${b ? `.${b.slice(0, 6)}` : ''} ${s}`;
+};
+function parse(text: string, s: Symbol_): bigint {
+  if (!/^\d+(\.\d+)?$/.test(text)) throw new Error('Enter an amount, for example 25 or 0.05.');
+  if ((text.split('.')[1] ?? '').length > DECIMALS[s]) throw new Error(`${s} has ${DECIMALS[s]} decimals at most.`);
+  const v = parseUnits(text, DECIMALS[s]);
+  if (v === 0n) throw new Error('The amount must be above zero.');
+  return v;
+}
+
+type Say = { kind: 'good' | 'bad' | 'warn' | ''; text: ReactNode } | null;
+const Message = ({ say }: { say: Say }) => <div aria-live="polite">{say && <div className={`say ${say.kind}`}>{say.text}</div>}</div>;
+
+/** One running action per form, with a status line. */
+function useAction() {
+  const [say, setSay] = useState<Say>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async (job: (step: (t: string) => void) => Promise<Say>) => {
+    setBusy(true);
+    try {
+      setSay(await job((text) => setSay({ kind: '', text })));
+    } catch (e) {
+      setSay({ kind: 'bad', text: explain(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { say, setSay, busy, run };
+}
+
+function Copy({ text, children }: { text: string; children: string }) {
+  const [state, setState] = useState('');
+  return (
+    <button type="button" className="btn quiet small" onClick={async () => {
+      await navigator.clipboard.writeText(text).then(() => setState('Copied'), () => setState('Copy blocked by browser'));
+      setTimeout(() => setState(''), 1800);
+    }}>{state || children}</button>
+  );
+}
+
+// ---- getting in -------------------------------------------------------------------------------
+
+type Entry = Keys | ViewKeys;
+const canSpend = (k: Entry): k is Keys => 'spend' in k;
+
+function Gate({ enter }: { enter: (k: Entry) => void }) {
+  const [mode, setMode] = useState<'unlock' | 'start' | 'new' | 'restore' | 'watch'>(hasVault() ? 'unlock' : 'start');
+  const [phrase, setPhrase] = useState('');
+  const [password, setPassword] = useState('');
+  const [saved, setSaved] = useState(false);
+  const { say, setSay, busy, run } = useAction();
+  const go = (m: typeof mode, p = '') => {
+    setMode(m); setPhrase(p); setPassword(''); setSaved(false); setSay(null);
+  };
+
+  if (mode === 'start') {
+    return (
+      <main className="gate">
+        <h2>Make a private balance</h2>
+        <p>It has its own 24 words, separate from your wallet. This app has no accounts and cannot recover them for you.</p>
+        <div className="row">
+          <button className="btn" onClick={() => go('new', newPhrase())}>Create new</button>
+          <button className="btn quiet" onClick={() => go('restore')}>I have 24 words</button>
+        </div>
+        <p style={{ marginTop: 22 }}><button className="link" onClick={() => go('watch')}>Look at a balance with a viewing key</button></p>
+      </main>
+    );
+  }
+  if (mode === 'unlock') {
+    return (
+      <main className="gate">
+        <h2>Unlock your balance</h2>
+        <p>Your words are stored on this device, encrypted with your password.</p>
+        <form onSubmit={(e) => { e.preventDefault(); run(async (step) => { step('Unlocking'); enter(keysFromPhrase(await openVault(password))); return null; }); }}>
+          <label>Password<input type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+          <div className="row">
+            <button className="btn" disabled={busy || !password}>Unlock</button>
+            <button type="button" className="link" onClick={() => {
+              if (confirm('Remove the saved balance from this device? You need your 24 words to open it again.')) { dropVault(); go('start'); }
+            }}>Remove from this device</button>
+          </div>
+        </form>
+        <Message say={say} />
+      </main>
+    );
+  }
+  if (mode === 'watch') {
+    return (
+      <main className="gate">
+        <h2>Look, without spending</h2>
+        <p>A viewing key shows every payment that came in. It cannot move funds, and it does not show what was spent. It is not saved on this device.</p>
+        <form onSubmit={(e) => { e.preventDefault(); run(async () => { enter(decodeViewKey(phrase)); return null; }); }}>
+          <label>Viewing key<textarea spellCheck={false} placeholder="oakview1…" value={phrase} onChange={(e) => setPhrase(e.target.value)} /></label>
+          <div className="row"><button className="btn" disabled={busy || !phrase}>Open</button><button type="button" className="link" onClick={() => go('start')}>Back</button></div>
+        </form>
+        <Message say={say} />
+      </main>
+    );
+  }
+  const fresh = mode === 'new';
+  return (
+    <main className="gate">
+      <h2>{fresh ? 'Write these 24 words down' : 'Restore with your 24 words'}</h2>
+      <p>{fresh ? 'On paper, in order. Whoever has them can spend this balance. If you lose them, the funds are gone.' : 'Use words made by Hollowoak. Do not type the phrase of your normal wallet here.'}</p>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        run(async (step) => {
+          if (!validPhrase(phrase)) throw new Error('Those are not 24 valid words. Check the spelling and the order.');
+          step('Encrypting');
+          await saveVault(phrase, password);
+          enter(keysFromPhrase(phrase));
+          return null;
+        });
+      }}>
+        {fresh
+          ? <ol className="words">{phrase.split(' ').map((w, i) => <li key={i}>{w}</li>)}</ol>
+          : <label>24 words<textarea autoCapitalize="none" autoCorrect="off" spellCheck={false} value={phrase} onChange={(e) => setPhrase(e.target.value)} /></label>}
+        <label>Password for this device<input type="password" autoComplete="new-password" minLength={10} value={password} onChange={(e) => setPassword(e.target.value)} /><small>At least 10 characters.</small></label>
+        {fresh && <label className="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />I wrote the words down</label>}
+        <div className="row">
+          <button className="btn" disabled={busy || password.length < 10 || (fresh && !saved)}>{fresh ? 'Open my balance' : 'Restore'}</button>
+          <button type="button" className="link" onClick={() => go('start')}>Back</button>
+        </div>
+      </form>
+      <Message say={say} />
+    </main>
+  );
+}
+
+// ---- the desk ---------------------------------------------------------------------------------
+
+interface Ctx {
+  d: Deployment; client: PublicClient; keys: Keys; scan: Scanner; wallet: Wallet | null;
+  setWallet: (w: Wallet) => void; refresh: () => Promise<void>;
+  assetOf: (s: Symbol_) => Hex;
+  request: PayRequest | null;
+}
+
+function Amount({ text, setText, sym, setSym, hint }: { text: string; setText: (t: string) => void; sym: Symbol_; setSym: (s: Symbol_) => void; hint?: string }) {
+  return (
+    <label>Amount
+      <span className="amount">
+        <input inputMode="decimal" placeholder="0" value={text} onChange={(e) => setText(e.target.value.trim())} />
+        <select aria-label="Asset" value={sym} onChange={(e) => setSym(e.target.value as Symbol_)}><option>USDG</option><option>ETH</option></select>
+      </span>
+      {hint && <small>{hint}</small>}
+    </label>
+  );
+}
+
+function WalletRow({ c }: { c: Ctx }) {
+  const { say, busy, run } = useAction();
+  const [choices, setChoices] = useState<Found[]>([]);
+  if (c.wallet) return <p className="hint">Wallet <span className="mono">{c.wallet.address.slice(0, 6)}…{c.wallet.address.slice(-4)}</span></p>;
+  const use = (f: Found) => run(async (step) => { step(`Waiting for ${f.name}`); c.setWallet(await connect(c.d, f.provider)); return null; });
+  return (
+    <div className="stack">
+      <div className="row">
+        {choices.length === 0 && <button type="button" className="btn" disabled={busy} onClick={() => run(async () => {
+          const found = await findWallets();
+          if (!found.length) throw new Error('No browser wallet found. Install one, then reload this page.');
+          if (found.length === 1) c.setWallet(await connect(c.d, found[0].provider));
+          else setChoices(found);
+          return null;
+        })}>Connect wallet</button>}
+        {choices.map((f, i) => <button key={i} type="button" className="btn quiet" disabled={busy} onClick={() => use(f)}>{f.name}</button>)}
+        {c.d.chainId === 31337 && <button type="button" className="btn quiet" onClick={() => c.setWallet(testWallet(c.d))}>Use test wallet</button>}
+      </div>
+      <Message say={say} />
+    </div>
+  );
+}
+
+function Deposit({ c }: { c: Ctx }) {
+  const [text, setText] = useState('');
+  const [sym, setSym] = useState<Symbol_>('USDG');
+  const [have, setHave] = useState<bigint | null>(null);
+  const live = c.d.network === 'mainnet';
+  const [ok, setOk] = useState(!live);
+  const cap = BigInt(sym === 'ETH' ? c.d.ethCap : c.d.tokenCap);
+  const inside = c.scan.movements.filter((m) => BigInt(m.asset) === BigInt(c.assetOf(sym))).reduce((t, m) => t + m.amount - m.fee, 0n);
+  const { say, busy, run } = useAction();
+  const load = useCallback(async () => {
+    if (c.wallet) setHave(await publicBalance(c.client, c.d, c.wallet.address, c.assetOf(sym)).catch(() => null));
+  }, [c.wallet, sym]);
+  useEffect(() => { setHave(null); load(); }, [load]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    run(async (step) => {
+      const amount = parse(text, sym);
+      if (have !== null && amount > have) throw new Error(`Your wallet holds ${show(have, sym)}.`);
+      const asset = c.assetOf(sym);
+      if (asset !== ETH) { step('Approve this exact amount in your wallet'); await approve(c.client, c.d, c.wallet!, amount); }
+      step('Making the proof on this device');
+      await c.scan.sync();
+      const tx = await buildTransaction({ chainId: c.d.chainId, pool: c.d.pool, keys: c.keys, tree: c.scan.tree, asset, inputs: [], deposit: amount }, artifacts);
+      step('Confirm the deposit in your wallet');
+      tx.proof.commitments.forEach((x) => madeHere.add(x));
+      await sendDirect(c.client, c.d, c.wallet!, tx);
+      await Promise.all([c.refresh(), load()]);
+      setText('');
+      return { kind: 'good', text: `${show(amount, sym)} is in your private balance. Wait for other deposits before you take the same amount out.` };
+    });
+  };
+  return (
+    <section className="pane">
+      <h2>Put funds in</h2>
+      <p>Everyone can see this deposit: your wallet, the asset and the amount.</p>
+      <div className="stack">
+        <WalletRow c={c} />
+        {c.wallet && (
+          <form onSubmit={submit}>
+            <Amount {...{ text, setText, sym, setSym }} hint={`${have === null ? 'Reading your wallet' : `Your wallet holds ${show(have, sym)}`}. The pool has room for ${show(cap > inside ? cap - inside : 0n, sym)}.`} />
+            {live && <label className="check"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I know this code has not been audited, and that I could lose everything I deposit.</label>}
+            <div className="row">
+              <button className="btn" disabled={busy || !text || !ok}>Deposit</button>
+              {!live && sym === 'USDG' && <button type="button" className="btn quiet" disabled={busy} onClick={() => run(async (step) => { step('Minting test USDG'); await mintTest(c.client, c.d, c.wallet!); await load(); return { kind: 'good', text: 'You got 1,000 test USDG. It is worth nothing.' }; })}>Get test USDG</button>}
+            </div>
+          </form>
+        )}
+        <Message say={say} />
+      </div>
+    </section>
+  );
+}
+
+/** Shared by payments, withdrawals and merges: pick notes, prove, hand to the relayer. */
+function useSpend(c: Ctx) {
+  const [relayer, setRelayer] = useState<RelayerInfo | null | undefined>(undefined);
+  const [direct, setDirect] = useState(false);
+  useEffect(() => {
+    const ask = () => relayerInfo(c.d).then(setRelayer, () => setRelayer(null));
+    ask();
+    const t = setInterval(ask, 15_000);
+    return () => clearInterval(t);
+  }, [c.d]);
+  const feeOf = (s: Symbol_) => (direct || !relayer ? 0n : s === 'ETH' ? relayer.ethFee : relayer.tokenFee);
+
+  const spend = async (sym: Symbol_, extra: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, step: (t: string) => void, fixed?: OwnedNote[]) => {
+    if (!direct && !relayer) throw new Error('The relayer does not answer. You can send from your own wallet instead.');
+    if (direct && !c.wallet) throw new Error('Connect a wallet first, or use the relayer.');
+    await c.scan.sync();
+    if (!(await c.scan.verified())) throw new Error('The chain does not confirm what this app read. Wait a moment and try again.');
+    const asset = c.assetOf(sym);
+    const mine = c.scan.notes.filter((n) => BigInt(n.asset) === BigInt(asset));
+    const now = direct ? null : await relayerInfo(c.d);
+    const fee = now ? (sym === 'ETH' ? now.ethFee : now.tokenFee) : 0n;
+    const target = (extra.pay?.amount ?? 0n) + (extra.withdraw ?? 0n) + fee;
+    const total = c.scan.balance(asset);
+    if (target > total) throw new Error(`You need ${show(target, sym)} with the fee. You have ${show(total, sym)}.`);
+    const inputs = fixed ?? chooseNotes(mine, target);
+    if (!inputs) throw new Error('This amount needs more than two of your notes. Merge notes under Notes, then try again.');
+    step('Making the proof on this device');
+    const tx = await buildTransaction({ chainId: c.d.chainId, pool: c.d.pool, keys: c.keys, tree: c.scan.tree, asset, inputs, fee, relayer: now?.address, ...extra }, artifacts);
+    tx.proof.commitments.forEach((x) => madeHere.add(x));
+    step(direct ? 'Confirm in your wallet' : 'The relayer is sending it');
+    const hash = direct ? await sendDirect(c.client, c.d, c.wallet!, tx) : await sendRelayed(now!.url, tx);
+    await c.refresh();
+    return { hash, tx };
+  };
+  const Route = (
+    <div className="stack">
+      {relayer === null && <div className="say warn">The relayer does not answer. You can still send from your own wallet.</div>}
+      <label className="check"><input type="checkbox" checked={direct} onChange={(e) => setDirect(e.target.checked)} /><span>Send from my own wallet, without the relayer<br /><small>Works when the relayer is down, but publicly ties your wallet to this transaction.</small></span></label>
+      {direct && <WalletRow c={c} />}
+    </div>
+  );
+  return { spend, feeOf, Route, relayer, direct };
+}
+
+const Summary = ({ rows }: { rows: [string, string][] }) => (
+  <dl className="sum">{rows.map(([a, b]) => [<dt key={a}>{a}</dt>, <dd key={`${a}v`}>{b}</dd>])}</dl>
+);
+
+function Pay({ c }: { c: Ctx }) {
+  const [many, setMany] = useState(false);
+  return (
+    <section className="pane">
+      <h2>{many ? 'Pay many people' : 'Pay someone inside'}</h2>
+      <p>{many ? 'One line per person. Each payment is its own transaction with its own fee, so nobody can see that they belong together, except by their timing.' : 'They need their own Hollowoak balance. Nobody else learns who paid, who received, or how much.'}</p>
+      {many ? <PayMany c={c} /> : <PayOne c={c} />}
+      <p style={{ marginTop: 26 }}><button className="link" onClick={() => setMany(!many)}>{many ? 'Pay one person' : 'Pay many people at once'}</button></p>
+    </section>
+  );
+}
+
+/** A receipt for a payment we just made, signed with our ML-DSA key. */
+function receiptFor(c: Ctx, sent: Note) {
+  const index = c.scan.tree.leaves.indexOf(commitment(sent));
+  return JSON.stringify(signReceipt(makeReceipt(c.d.chainId, c.d.pool, index, sent), c.keys));
+}
+
+function PayOne({ c }: { c: Ctx }) {
+  const [code, setCode] = useState(c.request?.code ?? '');
+  const [text, setText] = useState(c.request?.amount ?? '');
+  const [sym, setSym] = useState<Symbol_>(c.request?.asset ?? 'USDG');
+  const s = useSpend(c);
+  const { say, busy, run } = useAction();
+  let to: PaymentCode | null = null;
+  let bad = '';
+  try { if (code) to = decodeCode(code); } catch (e) { bad = (e as Error).message; }
+  const self = to?.owner === c.keys.owner;
+  const asked = c.request && code === c.request.code;
+  return (
+    <form onSubmit={(e) => {
+      e.preventDefault();
+      run(async (step) => {
+        const amount = parse(text, sym);
+        const { tx } = await s.spend(sym, { pay: { to: to!, amount } }, step);
+        const sent = tx.notes.find((n) => n.owner === to!.owner && n.amount === amount)!;
+        const receipt = receiptFor(c, sent);
+        setText(''); setCode('');
+        return { kind: 'good', text: (
+          <div className="stack"><span>Paid {show(amount, sym)}. The receiver sees it the next time their app reads the pool.</span>
+            <span className="row"><Copy text={receipt}>Copy receipt</Copy></span>
+            <span className="hint">The receipt proves this one payment, signed by you, to whoever you give it to. It is not saved after you leave this tab.</span></div>
+        ) };
+      });
+    }}>
+      {asked && <div className="say">This came from a payment link{c.request!.memo ? <>. The sender wrote: “{c.request!.memo}”</> : ''}. Links can be faked, so check the six words.</div>}
+      <label>Their payment code<textarea spellCheck={false} placeholder="oak1…" value={code} onChange={(e) => setCode(e.target.value)} aria-invalid={!!bad} />{bad && <small>{bad}</small>}</label>
+      {to && <div className={`say ${self ? 'warn' : ''}`}><span className="finger">{codeWords(to)}</span><br />{self ? 'This is your own code.' : 'Call them and check that they see the same six words.'}</div>}
+      <Amount {...{ text, setText, sym, setSym }} />
+      <Summary rows={[['Relayer fee', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym), sym) : 'Unknown'], ['What the chain shows', s.direct ? 'Your wallet, no amount' : 'The fee and its asset']]} />
+      {s.Route}
+      <div className="row"><button className="btn" disabled={busy || !to || !text}>Pay privately</button></div>
+      <Message say={say} />
+    </form>
+  );
+}
+
+const MANY = 10;
+
+function PayMany({ c }: { c: Ctx }) {
+  const [list, setList] = useState('');
+  const [sym, setSym] = useState<Symbol_>('USDG');
+  const [receipts, setReceipts] = useState<string[]>([]);
+  const s = useSpend(c);
+  const { say, busy, run } = useAction();
+  const rows = list.split('\n').map((x) => x.trim()).filter(Boolean).map((line) => {
+    try {
+      const m = /^([\d.]+)[\s,;]+(oak1\S+)$/.exec(line);
+      if (!m) throw new Error('Write the amount, a space, then the code.');
+      return { amount: parse(m[1], sym), to: decodeCode(m[2]), error: '' };
+    } catch (e) {
+      return { amount: 0n, to: null, error: (e as Error).message };
+    }
+  });
+  const bad = rows.some((x) => x.error) || rows.length > MANY;
+  const total = rows.reduce((t, x) => t + x.amount + s.feeOf(sym), 0n);
+  return (
+    <form onSubmit={(e) => {
+      e.preventDefault();
+      run(async (step) => {
+        const have = c.scan.balance(c.assetOf(sym));
+        if (total > have) throw new Error(`You need ${show(total, sym)} with fees. You have ${show(have, sym)}.`);
+        const done: string[] = [];
+        setReceipts([]);
+        for (const [i, row] of rows.entries()) {
+          try {
+            const { tx } = await s.spend(sym, { pay: { to: row.to!, amount: row.amount } }, (t) => step(`Payment ${i + 1} of ${rows.length}: ${t}`));
+            done.push(receiptFor(c, tx.notes.find((n) => n.owner === row.to!.owner && n.amount === row.amount)!));
+            setReceipts([...done]);
+          } catch (err) {
+            setList(list.split('\n').map((x) => x.trim()).filter(Boolean).slice(i).join('\n'));
+            throw new Error(`${i} of ${rows.length} went out. Payment ${i + 1} stopped: ${explain(err)} The unpaid lines are still here.`);
+          }
+        }
+        setList('');
+        return { kind: 'good', text: `All ${done.length} payments went out.` };
+      });
+    }}>
+      <label>Asset<select value={sym} onChange={(e) => setSym(e.target.value as Symbol_)}><option>USDG</option><option>ETH</option></select></label>
+      <label>Payments<textarea style={{ minHeight: 190, whiteSpace: 'pre', overflowX: 'auto' }} wrap="off" spellCheck={false} placeholder={'25 oak1…\n40.5 oak1…'} value={list} disabled={busy} onChange={(e) => setList(e.target.value)} /><small>Amount, a space, then the payment code. {MANY} lines at most.</small></label>
+      {rows.length > 0 && <ul className="list">{rows.map((x, i) => <li key={i}><span>{x.to ? codeWords(x.to) : `Line ${i + 1}`}</span><strong>{x.error || show(x.amount, sym)}</strong></li>)}</ul>}
+      <Summary rows={[['Fees', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym) * BigInt(rows.length), sym) : 'Unknown'], ['Total', bad ? 'Fix the lines first' : show(total, sym)]]} />
+      {s.Route}
+      <div className="row"><button className="btn" disabled={busy || bad || !rows.length}>Pay {rows.length || ''} privately</button>{receipts.length > 0 && <Copy text={`[${receipts.join(',\n')}]`}>{`Copy ${receipts.length} receipts`}</Copy>}</div>
+      <Message say={say} />
+    </form>
+  );
+}
+
+function Withdraw({ c }: { c: Ctx }) {
+  const [to, setTo] = useState('');
+  const [text, setText] = useState('');
+  const [sym, setSym] = useState<Symbol_>('USDG');
+  const s = useSpend(c);
+  const { say, busy, run } = useAction();
+  const asset = c.assetOf(sym);
+  const deposits = c.scan.movements.filter((m) => m.amount > 0n && BigInt(m.asset) === BigInt(asset));
+  let amount: bigint | null = null;
+  try { amount = parse(text, sym); } catch { /* still typing */ }
+  const same = amount === null ? 0 : deposits.filter((m) => m.amount === amount).length;
+  const sameWithFee = amount === null ? 0 : deposits.filter((m) => m.amount === amount! + s.feeOf(sym)).length;
+  const risk = amount === null ? null
+    : deposits.length < 10 ? `Only ${deposits.length} ${sym} deposit${deposits.length === 1 ? ' has' : 's have'} ever entered this pool. That is too few to hide among.`
+    : same === 1 || sameWithFee === 1 ? 'Exactly one deposit has this amount, so anyone can match the two. Pick another amount.' : null;
+  const linked = c.wallet && to.toLowerCase() === c.wallet.address.toLowerCase();
+  return (
+    <section className="pane">
+      <h2>Take funds out</h2>
+      <p>The receiving address and the amount become public. Where it came from does not.</p>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        run(async (step) => {
+          const v = parse(text, sym);
+          if (!isAddress(to) || BigInt(to) === 0n) throw new Error('Enter a full address that starts with 0x.');
+          await s.spend(sym, { withdraw: v, recipient: to }, step);
+          setText('');
+          return { kind: 'good', text: `${show(v, sym)} went to ${to.slice(0, 8)}…${to.slice(-6)}.` };
+        });
+      }}>
+        <label>Receiving address<input className="mono" spellCheck={false} placeholder="0x…" value={to} onChange={(e) => setTo(e.target.value.trim())} />{linked && <small>This is the wallet you deposit from. Use a new address to keep them apart.</small>}</label>
+        <Amount {...{ text, setText, sym, setSym }} hint={`Private balance ${show(c.scan.balance(asset), sym)}`} />
+        {risk && <div className="say warn">{risk}</div>}
+        <Summary rows={[['Relayer fee', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym), sym) : 'Unknown'], ['Leaves your balance', amount === null ? 'Enter an amount' : show(amount + s.feeOf(sym), sym)]]} />
+        {s.Route}
+        <div className="row"><button className="btn" disabled={busy || !to || !text}>Withdraw</button></div>
+        <Message say={say} />
+      </form>
+    </section>
+  );
+}
+
+function Receive({ c }: { c: Ctx }) {
+  const code = encodeCode(c.keys);
+  const [text, setText] = useState('');
+  const [sym, setSym] = useState<Symbol_>('USDG');
+  const [memo, setMemo] = useState('');
+  let amount: string | undefined;
+  let bad = '';
+  try { if (text) { parse(text, sym); amount = text; } } catch (e) { bad = (e as Error).message; }
+  const link = `${location.origin}${location.pathname}${encodeRequest({ code, amount, asset: sym, memo: memo.trim() || undefined })}`;
+  return (
+    <section className="pane">
+      <h2>Get paid</h2>
+      <p>Send your code or a link to the person who pays you. It is long because post-quantum keys are long. People who hold the same code can tell it is the same receiver.</p>
+      <div className="stack">
+        <label>Your payment code<textarea readOnly value={code} onFocus={(e) => e.target.select()} /></label>
+        <div className="row"><Copy text={code}>Copy code</Copy></div>
+        <div><p className="hint">Six words to read out loud, so they know nobody swapped the code</p><p className="finger">{codeWords(c.keys)}</p></div>
+        <h3 style={{ marginTop: 22 }}>Ask for an amount</h3>
+        <Amount {...{ text, setText, sym, setSym }} hint={bad || 'Leave it empty to let them choose.'} />
+        <label>What it is for<input maxLength={120} value={memo} onChange={(e) => setMemo(e.target.value)} /><small>Travels inside the link only. It never goes on the chain or to a server.</small></label>
+        <div className="row"><Copy text={link}>Copy payment link</Copy></div>
+      </div>
+    </section>
+  );
+}
+
+const symOf = (n: Pick<Note, 'asset'>): Symbol_ => (BigInt(n.asset) === 0n ? 'ETH' : 'USDG');
+
+function save(name: string, text: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function statement(c: Pick<Ctx, 'client' | 'scan'>) {
+  const rows = c.scan.history;
+  const blocks = [...new Set(rows.map((n) => n.block!))];
+  const times = new Map<number, string>();
+  for (let i = 0; i < blocks.length; i += 10) {
+    await Promise.all(blocks.slice(i, i + 10).map(async (b) => {
+      times.set(b, new Date(Number((await c.client.getBlock({ blockNumber: BigInt(b) })).timestamp) * 1000).toISOString());
+    }));
+  }
+  return ['time_utc,note,asset,amount,transaction', ...rows.map((n) => [
+    times.get(n.block!), n.index, symOf(n), formatUnits(n.amount, DECIMALS[symOf(n)]), n.tx].join(','))].join('\n') + '\n';
+}
+
+function CheckReceipt({ c }: { c: Pick<Ctx, 'd' | 'scan'> & { keys: Entry } }) {
+  const [check, setCheck] = useState('');
+  const [result, setResult] = useState<Say>(null);
+  const verify = () => {
+    try {
+      const r = JSON.parse(check);
+      const known = BigInt(r.asset) === 0n ? 'ETH' : r.asset.toLowerCase() === c.d.token.toLowerCase() ? 'USDG' : null;
+      if (!known || !receiptMatches(r, c.d.chainId, c.d.pool, c.scan.tree.leaves)) return setResult({ kind: 'bad', text: 'This receipt does not match any note in this pool.' });
+      const by = receiptSigner(r);
+      setResult({ kind: 'good', text: <>Real. Note {r.index} in this pool holds {show(BigInt(r.amount), known)}{BigInt(r.owner) === c.keys.owner ? ', paid to you' : ''}. {by ? <>Signed by <strong>{by}</strong>. Ask the signer if these are their signer words.</> : 'It is not signed.'}</> });
+    } catch (e) {
+      setResult({ kind: 'bad', text: /signature/.test((e as Error).message) ? (e as Error).message : 'That is not a receipt.' });
+    }
+  };
+  return (
+    <div className="stack" style={{ marginTop: 44 }}>
+      <h3>Check a receipt</h3>
+      <label>Receipt<textarea spellCheck={false} value={check} onChange={(e) => setCheck(e.target.value)} /></label>
+      <div className="row"><button className="btn small" disabled={!check} onClick={verify}>Check it</button></div>
+      <Message say={result} />
+    </div>
+  );
+}
+
+function Activity({ c }: { c: Ctx }) {
+  const s = useSpend(c);
+  const { say, busy, run } = useAction();
+  const all = [...c.scan.history].reverse();
+  const merge = (sym: Symbol_) => run(async (step) => {
+    const two = c.scan.notes.filter((n) => symOf(n) === sym).sort((a, b) => (a.amount > b.amount ? -1 : 1)).slice(0, 2);
+    await s.spend(sym, {}, step, two);
+    return { kind: 'good', text: 'Merged into one note.' };
+  });
+  const mergeable = (['USDG', 'ETH'] as const).filter((x) => c.scan.notes.filter((n) => symOf(n) === x).length > 1);
+  return (
+    <section className="pane">
+      <h2>Your notes</h2>
+      <p>Your balance is made of notes: deposits, payments to you, and change from your own payments. One payment can use two. A receipt proves a single note to someone, such as an accountant, without giving them the power to spend it.</p>
+      <div className="stack">
+        {all.length === 0 ? <div className="say">No notes yet. Deposit something, or share your payment code.</div> : (
+          <ul className="list">{all.map((n) => (
+            <li key={n.index}><span>{show(n.amount, symOf(n))}{n.spent && <span className="hint"> spent</span>}</span>
+              <Copy text={JSON.stringify(signReceipt(makeReceipt(c.d.chainId, c.d.pool, n.index, n), c.keys))}>Copy receipt</Copy></li>
+          ))}</ul>
+        )}
+        <div className="row">
+          {all.length > 0 && <button className="btn quiet small" disabled={busy} onClick={() => run(async (step) => { step('Reading dates'); save('hollowoak-statement.csv', await statement(c)); return { kind: 'good', text: 'Statement saved. The file is not encrypted, so store it with care.' }; })}>Save statement</button>}
+          {mergeable.map((x) => <button key={x} className="btn quiet small" disabled={busy} onClick={() => merge(x)}>Merge two {x} notes, fee {show(s.feeOf(x), x)}</button>)}
+        </div>
+        <Message say={say} />
+      </div>
+      <CheckReceipt c={c} />
+    </section>
+  );
+}
+
+function Safety({ c }: { c: Ctx }) {
+  const [root, setRoot] = useState<boolean | null>(null);
+  const [relayer, setRelayer] = useState<RelayerInfo | null | undefined>(undefined);
+  const [url, setUrl] = useState(ownRelayer());
+  const [password, setPassword] = useState('');
+  const [words, setWords] = useState('');
+  const [shown, setShown] = useState(false);
+  const a = useAction();
+  const b = useAction();
+  const look = useCallback(() => {
+    c.scan.verified().then(setRoot, () => setRoot(false));
+    relayerInfo(c.d).then(setRelayer, () => setRelayer(null));
+  }, [c.scan, c.d]);
+  useEffect(look, [look]);
+  const deposits = c.scan.movements.filter((m) => m.amount > 0n);
+  const own = new Set(c.scan.history.map((n) => n.tx));
+  const loners = deposits.filter((m) => own.has(m.tx) && deposits.filter((x) => x.asset === m.asset && x.amount === m.amount).length === 1).length;
+  const days = Math.floor((c.d.until * 1000 - Date.now()) / 86_400_000);
+  const many = c.scan.notes.length;
+  const checks: [boolean | null, string][] = [
+    [root, root === false ? 'The chain does not confirm what this app read. Do not pay or withdraw until it does.' : 'The chain confirms the notes this app read.'],
+    [deposits.length >= 10, `${deposits.length} deposit${deposits.length === 1 ? '' : 's'} in this pool. ${deposits.length >= 10 ? 'More is always better.' : 'Below ten, withdrawals are easy to trace.'}`],
+    [loners === 0, loners === 0 ? 'None of your deposits has an amount that nobody else used.' : `${loners} of your deposits ${loners === 1 ? 'has an amount' : 'have amounts'} nobody else used. Do not withdraw the same amount.`],
+    [relayer === undefined ? null : !!relayer, relayer ? `The relayer ${relayer.url} answers.` : 'No relayer answers. Sending from your own wallet would show it.'],
+    [many < 6, many < 6 ? 'Your balance is in few notes, so payments stay simple.' : `Your balance is split into ${many} notes. Merge some under Notes.`],
+    [days > 30, days > 0 ? `Deposits stay open for ${days} more days.` : 'Deposits are closed. Plan to take your funds out.'],
+  ];
+  return (
+    <section className="pane">
+      <h2>Check-up</h2>
+      <p>What could give you away right now, read from the chain and this device.</p>
+      <ul className="list">{checks.map(([good, t], i) => <li key={i}><span>{t}</span><strong className={good === null ? '' : good ? 'fine' : 'care'}>{good === null ? 'Checking' : good ? 'Fine' : 'Careful'}</strong></li>)}</ul>
+
+      <div className="stack" style={{ marginTop: 44 }}>
+        <h3>Your signer words</h3>
+        <p className="finger">{signerWords(c.keys)}</p>
+        <p className="hint">Receipts you make carry an ML-DSA-65 signature. Whoever checks one sees these words. Tell them once, in person or on a call.</p>
+
+        <h3 style={{ marginTop: 22 }}>Viewing key</h3>
+        <p className="hint">For an accountant or a second screen. It shows every payment that ever came to you, forever, and cannot be taken back. It cannot spend.</p>
+        {shown ? <><textarea readOnly aria-label="Viewing key" value={encodeViewKey(c.keys)} /><div className="row"><Copy text={encodeViewKey(c.keys)}>Copy viewing key</Copy></div></>
+          : <div className="row"><button className="btn quiet small" onClick={() => setShown(true)}>Show viewing key</button></div>}
+
+        <h3 style={{ marginTop: 22 }}>Your 24 words</h3>
+        {words ? <><ol className="words">{words.split(' ').map((w, i) => <li key={i}>{w}</li>)}</ol><div className="row"><button className="btn quiet small" onClick={() => setWords('')}>Hide</button></div></> : (
+          <form onSubmit={(e) => { e.preventDefault(); a.run(async (step) => { step('Unlocking'); setWords(await openVault(password)); setPassword(''); return null; }); }}>
+            <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+            <div className="row"><button className="btn quiet small" disabled={a.busy || !password}>Show my words</button></div>
+          </form>
+        )}
+        <Message say={a.say} />
+
+        <h3 style={{ marginTop: 22 }}>Your own relayer</h3>
+        <form onSubmit={(e) => { e.preventDefault(); b.run(async () => { setOwnRelayer(url.trim()); look(); return { kind: 'good', text: url.trim() ? 'Saved. It is tried first.' : 'Removed.' }; }); }}>
+          <label>Address<input className="mono" spellCheck={false} placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} /><small>A relayer sees your IP address and the time. Running your own keeps that to yourself.</small></label>
+          <div className="row"><button className="btn quiet small">Save</button></div>
+        </form>
+        <Message say={b.say} />
+      </div>
+    </section>
+  );
+}
+
+const TABS = { Deposit, Pay, Withdraw, Receive, Notes: Activity, Safety };
+
+function useScan(d: Deployment, keys: Entry) {
+  const client = useRef(clientOf(d)).current;
+  const scan = useRef<Scanner>(null as never);
+  scan.current ??= new Scanner(client, d.pool, BigInt(d.block), keys, browserStore);
+  const [, tick] = useState(0);
+  const [state, setState] = useState<'reading' | 'ready' | 'offline'>('reading');
+  const [news, setNews] = useState('');
+  const refresh = useCallback(async () => {
+    const s = scan.current;
+    const had = s.history.length;
+    try {
+      await s.sync();
+      const fresh = s.history.slice(had).filter((n) => !madeHere.has(s.tree.leaves[n.index]));
+      if (first.current) first.current = false;
+      else if (fresh.length) setNews(`You received ${fresh.map((n) => show(n.amount, symOf(n))).join(' and ')}.`);
+      setState('ready');
+    } catch {
+      setState('offline');
+    }
+    tick((n) => n + 1);
+  }, []);
+  const first = useRef(true);
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 6000);
+    return () => clearInterval(t);
+  }, [refresh]);
+  return { client, scan: scan.current, state, news, setNews, refresh };
+}
+
+/** Notes this page made, so change and deposits are not announced as income. */
+const madeHere = new Set<bigint>();
+
+function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () => void; request: PayRequest | null }) {
+  const { client, scan, state, news, setNews, refresh } = useScan(d, keys);
+  const [wallet, setWallet] = useState<Wallet | null>(null);
+  const [tab, setTab] = useState<keyof typeof TABS>(request ? 'Pay' : 'Deposit');
+  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet }).current;
+  const Pane = TABS[tab];
+  const count = scan.movements.filter((m) => m.amount > 0n).length;
+  return (
+    <main className="wrap desk">
+      <aside className="side">
+        {(['USDG', 'ETH'] as const).map((s) => (
+          <div className="bal" key={s}><span>Private {s}</span><strong>{state === 'reading' ? 'Reading' : show(scan.balance(c.assetOf(s)), s).replace(` ${s}`, '')}</strong></div>
+        ))}
+        {news && <div className="say good full" role="status" style={{ marginTop: 18 }}>{news} <button className="link" onClick={() => setNews('')}>OK</button></div>}
+        <p>{state === 'offline' ? 'No connection to the chain. The balance may be old.' : `${count} deposit${count === 1 ? '' : 's'} so far. More deposits give everyone more cover.`}</p>
+        <p>Deposits close {closing(d)}. Withdrawals never close.</p>
+        <p className="full"><button className="link" onClick={lock}>Lock</button></p>
+      </aside>
+      <div>
+        <div className="tabs" role="tablist">{(Object.keys(TABS) as (keyof typeof TABS)[]).map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}</button>)}</div>
+        <Pane key={tab} c={{ ...c, wallet }} />
+      </div>
+    </main>
+  );
+}
+
+const closing = (d: Deployment) => new Date(d.until * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+
+function Watch({ d, keys, lock }: { d: Deployment; keys: ViewKeys; lock: () => void }) {
+  const { client, scan, state } = useScan(d, keys);
+  const { say, busy, run } = useAction();
+  const all = [...scan.history].reverse();
+  const total = (s: Symbol_) => show(all.filter((n) => symOf(n) === s).reduce((t, n) => t + n.amount, 0n), s);
+  return (
+    <main className="gate">
+      <h2>What came in</h2>
+      <p>{codeWords(keys)}. This list includes change that came back from their own payments, so the total is not a balance.</p>
+      <div className="stack">
+        <Summary rows={state === 'reading' ? [['Reading the pool', '']] : [['USDG notes', total('USDG')], ['ETH notes', total('ETH')]]} />
+        {state === 'offline' && <div className="say bad">No connection to the chain.</div>}
+        <ul className="list">{all.map((n) => <li key={n.index}><span>{show(n.amount, symOf(n))}</span><span className="hint">note {n.index}</span></li>)}</ul>
+        <div className="row"><button className="btn" disabled={busy || !all.length} onClick={() => run(async (step) => { step('Reading dates'); save('hollowoak-statement.csv', await statement({ client, scan })); return { kind: 'good', text: 'Statement saved.' }; })}>Save statement</button><button className="link" onClick={lock}>Close</button></div>
+        <Message say={say} />
+        <CheckReceipt c={{ d, scan, keys }} />
+      </div>
+    </main>
+  );
+}
+
+/** Read once, then taken out of the address bar and the history entry. */
+const asked = ((): { request: PayRequest | null; error: string } => {
+  if (!location.hash) return { request: null, error: '' };
+  try {
+    return { request: decodeRequest(location.hash), error: '' };
+  } catch {
+    return { request: null, error: 'This payment link is damaged. Ask for a new one.' };
+  } finally {
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+})();
+
+const NAMES: Record<string, string> = { local: 'Local test chain', testnet: 'Testnet', mainnet: 'Robinhood Chain' };
+
+function App() {
+  const [d, setD] = useState<Deployment | null>(null);
+  const [error, setError] = useState('');
+  const [keys, setKeys] = useState<Entry | null>(null);
+  useEffect(() => { loadDeployment().then(setD, (e) => setError(e.message)); }, []);
+  const lock = () => setKeys(null);
+  return (
+    <div className="app">
+      <header className="wrap bar"><Logo /><nav><a className="hide-m" href="/docs.html">Docs</a><span className="chip">{d ? NAMES[d.network] : error ? 'Offline' : 'Connecting'}</span></nav></header>
+      <div style={{ flex: 1 }}>
+        {d?.network === 'mainnet' && <div className="wrap"><div className="say warn" style={{ marginTop: 18 }}>Real funds, unaudited code. Only put in what you can afford to lose.</div></div>}
+        {!keys && (asked.request || asked.error) && <div className="gate" style={{ marginBottom: -40 }}><div className={`say ${asked.error ? 'bad' : ''}`}>{asked.error || `Someone asks you to pay${asked.request!.amount ? ` ${asked.request!.amount} ${asked.request!.asset ?? ''}` : ''}. Open your balance to continue.`}</div></div>}
+        {error ? <main className="gate"><h2>Nothing to open yet</h2><p>{error}</p></main>
+          : !keys || !d ? <Gate enter={setKeys} />
+          : canSpend(keys) ? <Desk d={d} keys={keys} lock={lock} request={asked.request} /> : <Watch d={d} keys={keys} lock={lock} />}
+      </div>
+      <Footer />
+    </div>
+  );
+}
+
+mount(<App />);
