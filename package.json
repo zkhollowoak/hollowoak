@@ -18,9 +18,11 @@
     "web": "vite web",
     "web:build": "vite build web",
     "dev": "tsx scripts/dev.ts",
+    "wallets": "node scripts/wallets.mjs",
     "ceremony": "node scripts/ceremony.mjs",
     "deploy:mainnet": "tsx --env-file=.env scripts/deploy.ts mainnet",
     "mainnet": "npm run ceremony -- solo && npm run circuit && npm run contracts && npm test && npm run test:fork && npm run deploy:mainnet && npm run web:build",
+    "audit:check": "node --import tsx --test test/circuit.test.ts test/accounting.test.ts",
     "test:fork": "node --import tsx --test test/fork/*.test.ts"
   },
   "dependencies": {

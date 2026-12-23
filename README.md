@@ -22,7 +22,7 @@ The contract has no owner, no pause and no upgrade. Caps and the end date for de
 | Forging a Groth16 proof | Breaks. Caps and an end date for deposits limit the damage |
 | Wallet signatures on the chain | Breaks |
 
-Details: [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md).
+Details: [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/AUDIT.md](docs/AUDIT.md).
 
 ## Run locally
 
@@ -45,7 +45,7 @@ npm run dev          # http://localhost:5180
 
 Read [docs/SECURITY.md](docs/SECURITY.md) first. Running a privacy pool for others may need legal advice where you live.
 
-1. Copy `.env.example` to `.env`. Use two new wallets. The deployer needs about 0.0003 ETH on Robinhood Chain, the relayer needs some ETH for gas.
+1. Run `npm run wallets`. It writes `.env` with two new wallets and prints their addresses. Fill in the other settings there. The deployer needs about 0.0003 ETH on Robinhood Chain, the relayer needs some ETH for gas.
 2. Run `npm run mainnet`. It makes the proving key, runs all tests, deploys, and builds the site into `dist/`.
 3. Publish the proof of what you deployed: `git add -f contracts/Verifier.sol keys web/public/deployments/mainnet.json`, then commit.
 4. Keep `npm run relayer` running on a server behind HTTPS, and host `dist/`.

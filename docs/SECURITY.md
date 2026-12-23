@@ -1,6 +1,6 @@
 # Security and trust
 
-Status: not audited. `scripts/deploy.ts mainnet` works only with a ceremony key and an explicit `ACCEPT_RISK=unaudited`. Default mainnet caps are 1 ETH and 2,500 USDG, with deposits open for 180 days.
+Status: not audited. [AUDIT.md](AUDIT.md) is the package for auditors, with the checks done so far. `scripts/deploy.ts mainnet` works only with a ceremony key and an explicit `ACCEPT_RISK=unaudited`. Default mainnet caps are 1 ETH and 2,500 USDG, with deposits open for 180 days.
 
 ## Who can do what
 

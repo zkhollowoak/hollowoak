@@ -9,13 +9,13 @@ import { ETH, FIELD, type Hex } from '../sdk/crypto.ts';
 import type { ExtData, PoolProof } from '../sdk/transact.ts';
 
 const network = process.env.NETWORK ?? 'local';
-const d = JSON.parse(readFileSync(`web/public/deployments/${network}.json`, 'utf8'));
+const d = JSON.parse(readFileSync(process.env.DEPLOYMENT ?? `web/public/deployments/${network}.json`, 'utf8'));
 // Hardhat's published test account 9. It holds nothing anywhere except on a local chain.
 const LOCAL_KEY = '0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6';
 const key = network === 'local' ? LOCAL_KEY : process.env.RELAYER_KEY;
 if (!key) throw new Error('Set RELAYER_KEY in .env');
 const account = privateKeyToAccount(key as Hex);
-const rpc = process.env.RPC_URL ?? d.rpc;
+const rpc = process.env.RPC_URL || d.rpc;
 const chain = defineChain({ id: d.chainId, name: network, nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } } });
 const client = createPublicClient({ chain, transport: http(rpc) });
 const wallet = createWalletClient({ chain, transport: http(rpc), account });
@@ -23,7 +23,9 @@ const wallet = createWalletClient({ chain, transport: http(rpc), account });
 // USDG pays for ETH gas, so the relayer needs a price. Set it a little above the market.
 const minTokenFee = BigInt(process.env.RELAYER_TOKEN_FEE ?? 50_000); // 0.05 USDG
 const ethUsd = BigInt(process.env.RELAYER_ETH_USD ?? 4000);
-const GAS = 1_800_000n; // above the measured maximum; see docs/PROTOCOL.md
+// Above the measured maximum; see docs/PROTOCOL.md. Also the hard limit per transaction: the recipient of an ETH
+// withdrawal can be a contract that burns all gas it gets, and the fee only pays for this much.
+const GAS = 1_800_000n;
 const origin = process.env.WEB_ORIGIN ?? '*';
 
 /** Rounded up to two digits, so a fee does not mark one quote among many. */
@@ -90,7 +92,7 @@ async function relay(body: unknown): Promise<Hex> {
   return inOrder(async () => {
     let request;
     try {
-      ({ request } = await client.simulateContract({ account, address: d.pool, abi: poolAbi, functionName: 'transact', args: [proof, ext] }));
+      ({ request } = await client.simulateContract({ account, address: d.pool, abi: poolAbi, functionName: 'transact', args: [proof, ext], gas: GAS }));
     } catch (err: any) {
       const name = /error: (\w+)\(/i.exec(err?.message ?? '')?.[1] ?? /\b(Spent|BadProof|UnknownRoot|PaymentFailed)\b/.exec(err?.message ?? '')?.[1];
       throw new Refused(name === 'Spent' ? 'These notes are already spent.' : `The pool refused this transaction${name ? ` (${name})` : ''}.`);

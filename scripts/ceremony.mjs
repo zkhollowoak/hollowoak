@@ -62,6 +62,10 @@ if (cmd === 'start') await start();
 else if (cmd === 'contribute') await contribute(...args);
 else if (cmd === 'finish') await finish(args[0]);
 else if (cmd === 'solo') {
+  if (existsSync('keys/transact.zkey')) {
+    console.log('Using the key already in keys/.'); // lets npm run mainnet be run again after a failed deployment
+    process.exit(0);
+  }
   await start();
   await contribute(`${work}/0000.zkey`, `${work}/0001.zkey`, args[0] ?? 'deployer');
   await finish(`${work}/0001.zkey`);

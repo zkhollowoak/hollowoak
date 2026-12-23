@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import solc from 'solc';
 
-const files = ['contracts/Hollowoak.sol', 'contracts/Verifier.sol', 'contracts/test/TestUSDG.sol'];
+const files = ['contracts/Hollowoak.sol', 'contracts/Verifier.sol', 'contracts/test/TestUSDG.sol', 'contracts/test/GasBurner.sol'];
 const compile = (sources, settings) => {
   const res = JSON.parse(solc.compile(JSON.stringify({
     language: 'Solidity',
@@ -19,7 +19,7 @@ const lib = 'poseidon-solidity/PoseidonT3.sol';
 res.contracts[lib] = compile([[lib, `node_modules/${lib}`]], { optimizer: { enabled: true, runs: 200 } }).contracts[lib];
 
 mkdirSync('build/contracts', { recursive: true });
-const pick = { Hollowoak: files[0], Groth16Verifier: files[1], TestUSDG: files[2], PoseidonT3: lib };
+const pick = { Hollowoak: files[0], Groth16Verifier: files[1], TestUSDG: files[2], GasBurner: files[3], PoseidonT3: lib };
 for (const [name, file] of Object.entries(pick)) {
   const c = res.contracts[file][name];
   writeFileSync(`build/contracts/${name}.json`, JSON.stringify({
