@@ -59,6 +59,7 @@ Out of scope: page design, `art/`, `contracts/test/`.
 | Relayer (`test/relayer.test.ts`) | Passes after one fix, below |
 | Delayed payments, sealed requests, client, agent limits (`test/client.test.ts`) | Passes, also across a relayer restart |
 | Full flow with real USDG on a private copy of mainnet (`npm run test:fork`) | Passes |
+| Public phase 1 file | Passed the full snarkjs check on 2026-12-23, final beacon included. Its SHA-256 is fixed in `scripts/ceremony.mjs`. Repeat with `npm run check:phase1`, about half an hour |
 | `npm audit` | 0 known problems in shipped packages. Development tools still have some |
 
 The loose-wire search works on the derivative of the constraints at one valid witness. It finds freedom near that witness. It is not a proof for all inputs. Picus or formal verification has not been run.

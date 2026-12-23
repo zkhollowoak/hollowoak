@@ -27,6 +27,7 @@ export async function deployAll(client: PublicClient, wallet: WalletClient<Trans
     const hash = await wallet.deployContract({ abi: c.abi, bytecode: `0x${code}`, args } as never);
     const r = await client.waitForTransactionReceipt({ hash });
     if (r.status !== 'success' || !r.contractAddress) throw new Error(`${name} did not deploy`);
+    if (realToken) console.log(`${name}: ${r.contractAddress}`); // so nothing is lost if a later step fails
     return { address: r.contractAddress, block: r.blockNumber };
   };
   if (realToken) {
@@ -45,7 +46,14 @@ export async function deployAll(client: PublicClient, wallet: WalletClient<Trans
 
   const read = (functionName: 'verifier' | 'token' | 'ethCap' | 'tokenCap' | 'depositsUntil') =>
     client.readContract({ address: pool.address, abi: poolAbi, functionName });
-  const seen = await Promise.all([read('verifier'), read('token'), read('ethCap'), read('tokenCap'), read('depositsUntil')]);
+  const readAll = () => Promise.all([read('verifier'), read('token'), read('ethCap'), read('tokenCap'), read('depositsUntil')]);
+  // A public RPC has many servers, and some see a new contract a few seconds late.
+  let seen = await readAll().catch(() => null);
+  for (let i = 0; !seen && i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    seen = await readAll().catch(() => null);
+  }
+  if (!seen) throw new Error(`The pool is at ${pool.address}, but the RPC does not show it yet. Do not deploy again. Check that address first.`);
   const want = [verifier, token, limits.ethCap, limits.tokenCap, until];
   if (seen.some((x, i) => String(x).toLowerCase() !== String(want[i]).toLowerCase())) throw new Error('The deployed pool does not match its settings.');
   return { pool: pool.address, block: pool.block, token, verifier, poseidon, until };

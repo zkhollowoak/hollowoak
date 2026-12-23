@@ -3,6 +3,7 @@
 //   contribute <in> <out> <name>   one person adds randomness; the key is safe if ONE contributor is honest
 //   finish <key>               checks the whole chain and installs the key in keys/
 //   solo                       start, one contribution, finish
+//   check                      full check of the public phase 1 file, about half an hour (npm run check:phase1)
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -12,14 +13,15 @@ import { compile, install, out, sha256 } from './circuit-lib.mjs';
 
 // Perpetual Powers of Tau, 80 contributions, linked from github.com/privacy-ethereum/perpetualpowersoftau
 const URL_ = 'https://pse-trusted-setup-ppot.s3.eu-central-1.amazonaws.com/pot28_0080/ppot_0080_15.ptau';
+// The full check passed for this file on 2026-12-23. The hash stands for that check, because repeating it takes long.
+const CHECKED = '4a8eb5a754ed4710d6ad603c2e1a89c72325a448e4474f8694d2c71c7c272f3d';
 const ptau = process.env.PTAU ?? 'build/ppot_0080_15.ptau';
 const work = 'build/ceremony';
 const [cmd, ...args] = process.argv.slice(2);
 const quiet = { debug() {}, info() {}, warn: console.warn, error: console.error };
 mkdirSync(work, { recursive: true });
 
-async function start() {
-  if (existsSync('keys/transact.zkey')) throw new Error('keys/transact.zkey exists. Move it away before a new ceremony.');
+async function phase1() {
   if (!existsSync(ptau)) {
     console.log(`Downloading the public phase 1 file (36 MB)\n${URL_}`);
     const r = await fetch(URL_);
@@ -27,8 +29,19 @@ async function start() {
     await pipeline(Readable.fromWeb(r.body), createWriteStream(`${ptau}.part`));
     renameSync(`${ptau}.part`, ptau);
   }
-  console.log('Checking the phase 1 file');
-  if (!(await snarkjs.powersOfTau.verify(ptau, quiet))) throw new Error('The phase 1 file is not valid. Delete it and try again.');
+}
+
+async function check() {
+  await phase1();
+  console.log(`SHA-256 of the file: ${sha256(ptau)}\nFull check. This takes about half an hour.`);
+  if (!(await snarkjs.powersOfTau.verify(ptau, quiet))) throw new Error('The phase 1 file is not valid.');
+  console.log('The phase 1 file is valid.');
+}
+
+async function start() {
+  if (existsSync('keys/transact.zkey')) throw new Error('keys/transact.zkey exists. Move it away before a new ceremony.');
+  await phase1();
+  if (sha256(ptau) !== CHECKED) throw new Error('This is not the phase 1 file that was checked. Delete it and try again.');
   compile();
   await snarkjs.zKey.newZKey(`${out}/transact.r1cs`, ptau, `${work}/0000.zkey`, quiet);
   console.log(`First key: ${work}/0000.zkey`);
@@ -61,6 +74,7 @@ async function finish(key) {
 if (cmd === 'start') await start();
 else if (cmd === 'contribute') await contribute(...args);
 else if (cmd === 'finish') await finish(args[0]);
+else if (cmd === 'check') await check();
 else if (cmd === 'solo') {
   if (existsSync('keys/transact.zkey')) {
     console.log('Using the key already in keys/.'); // lets npm run mainnet be run again after a failed deployment
@@ -69,5 +83,5 @@ else if (cmd === 'solo') {
   await start();
   await contribute(`${work}/0000.zkey`, `${work}/0001.zkey`, args[0] ?? 'deployer');
   await finish(`${work}/0001.zkey`);
-} else throw new Error('Use: start | contribute | finish | solo');
+} else throw new Error('Use: start | contribute | finish | solo | check');
 process.exit(0);

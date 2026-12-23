@@ -23,6 +23,7 @@
     "server": "tsx --env-file-if-exists=.env scripts/server.ts",
     "wallets": "node scripts/wallets.mjs",
     "ceremony": "node scripts/ceremony.mjs",
+    "check:phase1": "node --import ./scripts/fast-hash.mjs scripts/ceremony.mjs check",
     "deploy:mainnet": "tsx --env-file=.env scripts/deploy.ts mainnet",
     "mainnet": "npm run ceremony -- solo && npm run circuit && npm run contracts && npm test && npm run test:fork && npm run deploy:mainnet && npm run web:build",
     "audit:check": "node --import tsx --test test/circuit.test.ts test/accounting.test.ts",

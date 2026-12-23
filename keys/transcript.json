@@ -1,0 +1,10 @@
+{
+  "phase1": "https://pse-trusted-setup-ppot.s3.eu-central-1.amazonaws.com/pot28_0080/ppot_0080_15.ptau",
+  "phase1Sha256": "4a8eb5a754ed4710d6ad603c2e1a89c72325a448e4474f8694d2c71c7c272f3d",
+  "r1cs": "6ce7412c4d3b17d23215d635cc9df348d1befab82717489c8d6a385cb8dca22f",
+  "zkey": "2cfbefd2774824094d26719d7e71ef50f6844d25333afc3a51c8e0af72f2c6e7",
+  "contributions": [
+    "contribution #1 zkhollowoak: 926f42be 71c0a464 4d91c6e5 de7d8eb1 b0f35eac 67be50bd 9929e025 93e1db4d 6f10afbf aa878edb 31841e9c 324f9eff a4e95d35 b5e19781 5900f000 29da1d7b"
+  ],
+  "finished": "2026-12-23T11:36:25.625Z"
+}
