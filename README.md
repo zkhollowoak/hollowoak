@@ -88,7 +88,7 @@ npm run oak -- balance
 | `sdk/` | Keys, notes, scanning, proving, and the `Hollowoak` client |
 | `relayer/` | Sends proofs, now or later |
 | `web/` | Site, app and docs |
-| `scripts/` | Builds, ceremony, deployment, command line, agent server |
+| `scripts/`, `server/` | Builds, ceremony, deployment, server setup, command line, agent server |
 | `examples/` | Short programs that use the client |
 | `test/` | Tests. `test/fork/` needs an internet connection |
 | `art/` | Blender source for the pictures |
@@ -99,8 +99,10 @@ Read [docs/SECURITY.md](docs/SECURITY.md) first. Running a privacy pool for othe
 
 1. Run `npm run wallets`. It writes `.env` with two new wallets and prints their addresses. Fill in the other settings there. The deployer needs about 0.0003 ETH on Robinhood Chain, the relayer needs some ETH for gas.
 2. Run `npm run mainnet`. It makes the proving key, runs all tests, deploys, and builds the site into `dist/`.
-3. Publish the proof of what you deployed: `git add -f contracts/Verifier.sol keys web/public/deployments/mainnet.json`, then commit.
-4. Keep `npm run relayer` running on a server behind HTTPS, and host `dist/`.
+3. Put the site and the relayer on one small Ubuntu server: `npm run server -- root@<ip> <domain>`. Point the domain at the server first, and open ports 80 and 443. HTTPS sets itself up. Without a domain, leave it out and the server gets an `sslip.io` address. The command sends `RELAYER_KEY` to that server and no other secret.
+4. Publish the proof of what you deployed: `git add -f contracts/Verifier.sol keys web/public/deployments/mainnet.json`, then commit.
+
+Run step 3 again to update the server. Payments that wait there survive it. To host things yourself, serve `dist/` as static files and keep `npm run relayer` running behind HTTPS.
 
 `npm run mainnet` makes a key with one contributor. For a key that people do not have to trust you for, hold a ceremony instead:
 

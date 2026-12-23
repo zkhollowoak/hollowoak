@@ -20,6 +20,7 @@
     "dev": "tsx scripts/dev.ts",
     "oak": "tsx --env-file-if-exists=.env scripts/oak.ts",
     "mcp": "tsx --env-file-if-exists=.env scripts/mcp.ts",
+    "server": "tsx --env-file-if-exists=.env scripts/server.ts",
     "wallets": "node scripts/wallets.mjs",
     "ceremony": "node scripts/ceremony.mjs",
     "deploy:mainnet": "tsx --env-file=.env scripts/deploy.ts mainnet",

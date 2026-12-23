@@ -1,0 +1,21 @@
+# Caddy gets and renews the HTTPS certificate by itself. No access log: it would hold IP addresses and times.
+{$HOST} {
+	handle_path /relayer/* {
+		reverse_proxy relayer:8787
+	}
+	handle {
+		root * /srv
+		encode zstd gzip
+		header {
+			Strict-Transport-Security "max-age=31536000"
+			X-Frame-Options DENY
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			-Server
+		}
+		@built path /assets/*
+		header @built Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+}

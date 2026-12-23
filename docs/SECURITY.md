@@ -31,7 +31,7 @@ Status: not audited. [AUDIT.md](AUDIT.md) is the package for auditors, with the 
 2. No screening of deposits. An operator may need an association set or similar controls. Get legal advice.
 3. The first visit reads and trial-decrypts the whole pool, about 2 ms per note. Later visits use an encrypted cache in the browser.
 4. Small pools give little privacy. The app warns below ten deposits.
-5. The relayer rate limit uses the socket address. Behind a proxy, limit at the proxy.
+5. The relayer allows 60 requests per minute and address. Many addresses can still flood it.
 6. JavaScript cannot reliably erase secrets from memory.
 7. A payment through the relayer shows the fee and its asset.
 8. A viewing key cannot be revoked.

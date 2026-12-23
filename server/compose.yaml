@@ -1,0 +1,23 @@
+services:
+  relayer:
+    build: ./app
+    restart: unless-stopped
+    env_file: relayer.env
+    environment:
+      DEPLOYMENT: deployment.json
+      TRUST_PROXY: "1"
+    volumes: ["jobs:/app/data"] # waiting payments survive updates
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 400m
+    logging: { options: { max-size: 5m, max-file: "2" } }
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: host.env
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./site:/srv:ro", "certs:/data"]
+    logging: { options: { max-size: 5m, max-file: "2" } }
+volumes:
+  jobs:
+  certs:

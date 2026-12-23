@@ -249,7 +249,8 @@ createServer(async (req, res) => {
     }
     const act = req.method === 'POST' && Object.hasOwn(actions, req.url ?? '') ? actions[req.url!] : null;
     if (act) {
-      const who = req.socket.remoteAddress ?? '';
+      // Our own proxy puts the caller last. Without a proxy anyone could write this header, so it must be turned on.
+      const who = (process.env.TRUST_PROXY && String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim()) || (req.socket.remoteAddress ?? '');
       const n = (hits.get(who) ?? 0) + 1;
       hits.set(who, n);
       if (n > 60) return reply(429, { error: 'Too many requests. Wait a minute.' });

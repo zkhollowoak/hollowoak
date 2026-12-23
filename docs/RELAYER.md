@@ -30,6 +30,7 @@ The relayer sends finished proofs and pays the gas. It cannot change a payment. 
 | `RELAYER_JOBS` | `data/jobs-….bin` | File for waiting payments |
 | `RELAYER_PORT` | 8787 | |
 | `WEB_ORIGIN` | `*` | Site that may call it from a browser |
+| `TRUST_PROXY` | off | Count the 60 requests per minute by the last `X-Forwarded-For` address. Only behind your own proxy |
 
 ## Onion address
 
