@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { formatUnits, isAddress, parseUnits, type PublicClient } from 'viem';
 import {
-  ETH, codeWords, commitment, decodeCode, decodeRequest, decodeViewKey, encodeCode, encodeRequest, encodeViewKey, keysFromPhrase,
-  makeReceipt, newPhrase, receiptMatches, receiptSigner, signReceipt, signerWords, validPhrase,
-  type Hex, type Keys, type Note, type PayRequest, type PaymentCode, type ViewKeys,
+  ETH, codeWords, commitment, decodeCode, decodeGift, decodeRequest, decodeViewKey, encodeCode, encodeGift, encodeRequest, encodeViewKey, fromHex, keysFromPhrase,
+  makeReceipt, newGiftSecret, newPhrase, receiptMatches, receiptSigner, signReceipt, signerWords, validPhrase,
+  toHex, type Gift, type Hex, type Keys, type Note, type PayRequest, type PaymentCode, type ViewKeys,
 } from '../../sdk/crypto.ts';
 import { JobBook, type Job } from '../../sdk/jobs.ts';
-import { pickTime, type JobState } from '../../sdk/relay.ts';
+import { GiftBook, emptyReason, giftKeys, takeAll, takeable, type SentGift } from '../../sdk/gifts.ts';
+import { RelayerRefused, pickTime, type JobState } from '../../sdk/relay.ts';
 import { Scanner } from '../../sdk/scan.ts';
 import { buildTransaction, chooseNotes, type OwnedNote, type Request } from '../../sdk/transact.ts';
 import {
@@ -159,7 +160,7 @@ interface Ctx {
   setWallet: (w: Wallet) => void; refresh: () => Promise<void>;
   assetOf: (s: Symbol_) => Hex;
   request: PayRequest | null;
-  book: JobBook; go: (t: Tab) => void;
+  book: JobBook; gifts: GiftBook; go: (t: Tab) => void;
 }
 
 function Amount({ text, setText, sym, setSym, hint }: { text: string; setText: (t: string) => void; sym: Symbol_; setSym: (s: Symbol_) => void; hint?: string }) {
@@ -272,7 +273,7 @@ function useSpend(c: Ctx) {
   }, [c.d]);
   const feeOf = (s: Symbol_) => (direct || !relayer ? 0n : s === 'ETH' ? relayer.ethFee : relayer.tokenFee);
 
-  const spend = async (sym: Symbol_, extra: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, step: (t: string) => void, fixed?: OwnedNote[], later?: string) => {
+  const spend = async (sym: Symbol_, extra: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, step: (t: string) => void, fixed?: OwnedNote[], later?: string, before?: (tx: Awaited<ReturnType<typeof buildTransaction>>) => Promise<void>) => {
     if (!direct && !relayer) throw new Error('The relayer does not answer. You can send from your own wallet instead.');
     if (direct && !c.wallet) throw new Error('Connect a wallet first, or use the relayer.');
     await c.scan.sync();
@@ -297,6 +298,7 @@ function useSpend(c: Ctx) {
       await c.refresh();
       return { hash: null, tx, at };
     }
+    await before?.(tx);
     step(direct ? 'Confirm in your wallet' : 'The relayer is sending it');
     const hash = direct ? await sendDirect(c.client, c.d, c.wallet!, tx) : await sendRelayed(now!, tx);
     await c.refresh();
@@ -321,15 +323,160 @@ const Summary = ({ rows }: { rows: [string, string][] }) => (
   <dl className="sum">{rows.map(([a, b]) => [<dt key={a}>{a}</dt>, <dd key={`${a}v`}>{b}</dd>])}</dl>
 );
 
+const WAYS = {
+  one: { name: 'With their code', title: 'Pay someone inside', text: 'They need their own Hollowoak balance. Nobody else learns who paid, who received, or how much.', Form: PayOne },
+  link: { name: 'With a link', title: 'Put money in a link', text: 'For someone without a balance. They open the link and choose where the money goes. Whoever opens it first can take it, so send it like cash.', Form: PayLink },
+  many: { name: 'Many people', title: 'Pay many people', text: 'One line per person, inside the pool or at any 0x address. Each payment is its own transaction, so only their timing can show that they belong together.', Form: PayMany },
+};
+
 function Pay({ c }: { c: Ctx }) {
-  const [many, setMany] = useState(false);
+  const [way, setWay] = useState<keyof typeof WAYS>('one');
+  const { title, text, Form } = WAYS[way];
   return (
     <section className="pane">
-      <h2>{many ? 'Pay many people' : 'Pay someone inside'}</h2>
-      <p>{many ? 'One line per person, inside the pool or at any 0x address. Each payment is its own transaction, so only their timing can show that they belong together.' : 'They need their own Hollowoak balance. Nobody else learns who paid, who received, or how much.'}</p>
-      {many ? <PayMany c={c} /> : <PayOne c={c} />}
-      <p style={{ marginTop: 26 }}><button className="link" onClick={() => setMany(!many)}>{many ? 'Pay one person' : 'Pay many people at once'}</button></p>
+      <div className="chips ways" role="group" aria-label="How to pay">{(Object.keys(WAYS) as (keyof typeof WAYS)[]).map((k) => <button key={k} type="button" aria-pressed={k === way} onClick={() => setWay(k)}>{WAYS[k].name}</button>)}</div>
+      <h2>{title}</h2>
+      <p>{text}</p>
+      <Form c={c} />
     </section>
+  );
+}
+
+const giftLink = (g: Gift) => `${location.origin}${location.pathname}${encodeGift(g)}`;
+
+function PayLink({ c }: { c: Ctx }) {
+  const [text, setText] = useState('');
+  const [sym, setSym] = useState<Symbol_>('USDG');
+  const [memo, setMemo] = useState('');
+  const [made, setMade] = useState('');
+  const s = useSpend(c);
+  const { say, busy, run } = useAction();
+  const taking = !s.relayer ? 0n : sym === 'ETH' ? s.relayer.ethFee : s.relayer.tokenFee;
+  let amount: bigint | null = null;
+  try { amount = parse(text, sym); } catch { /* still typing */ }
+  return (
+    <>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        run(async (step) => {
+          const v = parse(text, sym);
+          if (!s.relayer) throw new Error('The relayer does not answer, and the other side needs it to take the money. Try again later.');
+          const secret = newGiftSecret();
+          const note = memo.trim() || undefined;
+          setMade('');
+          try {
+            await s.spend(sym, { pay: { to: giftKeys(secret), amount: v + taking } }, step, undefined, undefined, (tx) => c.gifts.add(secret, tx, { amount: text, memo: note }));
+          } catch (err) {
+            if (err instanceof RelayerRefused || /You declined it/.test(explain(err))) await c.gifts.remove(toHex(secret));
+            throw err;
+          }
+          setMade(giftLink({ secret, memo: note }));
+          setText(''); setMemo('');
+          return { kind: 'good', text: `The link holds ${show(v, sym)}. You can take it back below until someone opens it.` };
+        });
+      }}>
+        <Amount {...{ text, setText, sym, setSym }} hint={`${show(c.scan.readyBalance(c.assetOf(sym)), sym)} is ready to use.`} />
+        <label>Note for them<input maxLength={120} value={memo} onChange={(e) => setMemo(e.target.value)} /><small>Optional. Travels inside the link only.</small></label>
+        <Summary rows={[
+          ['Fee for sending', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym), sym) : 'Unknown'],
+          ['Fee for taking it, paid by you', s.relayer ? show(taking, sym) : 'Unknown'],
+          ['Leaves your balance', amount === null ? 'Enter an amount' : show(amount + taking + s.feeOf(sym), sym)],
+        ]} />
+        {s.Route}
+        <div className="row"><button className="btn" disabled={busy || !text}>Make the link</button></div>
+        <Message say={say} />
+        {made && <><label>Your link<textarea readOnly value={made} onFocus={(e) => e.target.select()} /></label><div className="row"><Copy text={made}>Copy link</Copy></div></>}
+      </form>
+      <Links c={c} />
+    </>
+  );
+}
+
+const STATE = { missing: 'Not on the chain', waiting: 'Not taken yet', taken: 'Taken' };
+
+function Links({ c }: { c: Ctx }) {
+  const { say, busy, run } = useAction();
+  if (!c.gifts.list.length && !say) return null;
+  const back = (g: SentGift) => run(async (step) => {
+    step('Reading the link');
+    const keys = giftKeys(fromHex(g.secret));
+    const scan = new Scanner(c.client, c.d.pool, BigInt(c.d.block), keys);
+    const relayer = await relayerInfo(c.d);
+    await scan.sync();
+    step('Making the proof on this device');
+    const got = await takeAll({ chainId: c.d.chainId, pool: c.d.pool, keys, scan, artifacts, relayer, to: c.keys, send: (tx) => { tx.proof.commitments.forEach((x) => madeHere.add(x)); return sendRelayed(relayer, tx); } });
+    await c.refresh();
+    return { kind: 'good', text: `${got.map((x) => show(x.amount, symOf(x))).join(' and ')} is back in your balance.` };
+  });
+  return (
+    <div className="stack block">
+      <h3>Links you made</h3>
+      <ul className="list">{c.gifts.list.map((g) => {
+        const state = c.gifts.state(g, c.scan);
+        return (
+          <li key={g.secret}><span>{g.amount} {symOf(g)}{g.memo && <span className="hint"> {g.memo}</span>}<br /><span className="hint">{STATE[state]}, made {when(g.at)}</span></span>
+            <span className="row">
+              {state === 'waiting' && <><Copy text={giftLink({ secret: fromHex(g.secret), memo: g.memo })}>Copy link</Copy><button type="button" className="btn quiet small" disabled={busy} onClick={() => back(g)}>Take back</button></>}
+              {state === 'taken' && <button type="button" className="btn quiet small" disabled={busy} onClick={() => run(async () => { await c.gifts.remove(g.secret); return null; })}>Clear</button>}
+            </span></li>
+        );
+      })}</ul>
+      <p className="hint">This list is stored on this device only. Your 24 words do not bring it back, so keep a link until it is taken.</p>
+      <Message say={say} />
+    </div>
+  );
+}
+
+/** Opens a link with money in it. Needs no balance and no account. */
+function Take({ d, gift, keys, wantKeys, close }: { d: Deployment; gift: Gift; keys: Keys | null; wantKeys: () => void; close: () => void }) {
+  const mine = useRef(giftKeys(gift.secret)).current;
+  const scan = useRef<Scanner>(null as never);
+  scan.current ??= new Scanner(clientOf(d), d.pool, BigInt(d.block), mine);
+  const [relayer, setRelayer] = useState<RelayerInfo | null>(null);
+  const [sums, setSums] = useState<{ asset: Hex; amount: bigint }[] | null>(null);
+  const [to, setTo] = useState('');
+  const [done, setDone] = useState(false);
+  const { say, busy, run } = useAction();
+  const look = () => run(async (step) => {
+    step('Reading the pool');
+    const r = await relayerInfo(d);
+    await scan.current.sync();
+    const all = takeable(scan.current, (a) => (BigInt(a) === 0n ? r.ethFee : r.tokenFee));
+    setRelayer(r);
+    setSums(all);
+    return all.length ? null : { kind: 'warn', text: emptyReason(scan.current) };
+  });
+  useEffect(() => { look(); }, []);
+  const total = sums?.map((x) => show(x.amount, symOf(x))).join(' and ');
+  const take = (target: Keys | Hex) => run(async (step) => {
+    step('Making the proof on this device');
+    const got = await takeAll({ chainId: d.chainId, pool: d.pool, keys: mine, scan: scan.current, artifacts, relayer, to: target, send: (tx) => { step('The relayer is sending it'); return sendRelayed(relayer!, tx); } });
+    setDone(true);
+    const sum = got.map((x) => show(x.amount, symOf(x))).join(' and ');
+    return { kind: 'good', text: typeof target === 'string'
+      ? <>{sum} went to {target.slice(0, 8)}…{target.slice(-6)}.{d.explorer && <> <a href={`${d.explorer}/tx/${got[0].hash}`} target="_blank" rel="noreferrer noopener">See the transaction</a></>}</>
+      : `${sum} is in your private balance.` };
+  });
+  return (
+    <main className="gate">
+      <h2>{total ? <>Someone sent you {total}</> : 'Someone sent you money'}</h2>
+      {gift.memo && <p>They wrote: “{gift.memo}”</p>}
+      {!done && total && <p>Take it soon. Anyone who has this link can, and so can the person who made it. The fee is already paid.</p>}
+      <div className="stack">
+        {!done && total && (keys
+          ? <div className="row"><button className="btn" disabled={busy} onClick={() => take(keys)}>Take it into this balance</button><button type="button" className="link" onClick={close}>Not now</button></div>
+          : <>
+            <form onSubmit={(e) => { e.preventDefault(); if (isAddress(to) && BigInt(to) !== 0n) take(to); else run(async () => { throw new Error('Enter a full address that starts with 0x.'); }); }}>
+              <label>Your wallet address on Robinhood Chain<input className="mono" spellCheck={false} placeholder="0x…" value={to} onChange={(e) => setTo(e.target.value.trim())} /><small>The address and the amount become public. Who sent it does not.</small></label>
+              <div className="row"><button className="btn" disabled={busy || !to}>Send it there</button></div>
+            </form>
+            <p><button className="link" disabled={busy} onClick={wantKeys}>Keep it private in a Hollowoak balance instead</button></p>
+          </>)}
+        <Message say={say} />
+        {!total && !busy && <div className="row"><button className="btn quiet" onClick={look}>Look again</button><button type="button" className="link" onClick={close}>Open the app</button></div>}
+        {done && <div className="row"><button className="btn quiet" onClick={close}>{keys ? 'Go to my balance' : 'Open the app'}</button></div>}
+      </div>
+    </main>
   );
 }
 
@@ -748,7 +895,7 @@ function Overview({ c }: { c: Ctx }) {
 const TABS = { Overview, Deposit, Pay, Withdraw, Receive, Notes: Activity, Safety };
 type Tab = 'Overview' | 'Deposit' | 'Pay' | 'Withdraw' | 'Receive' | 'Notes' | 'Safety';
 
-function useScan(d: Deployment, keys: Entry, book?: JobBook) {
+function useScan(d: Deployment, keys: Entry, book?: JobBook, gifts?: GiftBook) {
   const client = useRef(clientOf(d)).current;
   const scan = useRef<Scanner>(null as never);
   scan.current ??= new Scanner(client, d.pool, BigInt(d.block), keys, browserStore);
@@ -761,7 +908,7 @@ function useScan(d: Deployment, keys: Entry, book?: JobBook) {
     try {
       await s.sync();
       if (book) {
-        if (first.current) await book.load(s);
+        if (first.current) { await book.load(s); await gifts?.load(); }
         for (const j of book.list) if (book.isOver(j, s)) await book.remove(j.ticket, s);
       }
       const fresh = s.history.slice(had).filter((n) => !madeHere.has(s.tree.leaves[n.index]));
@@ -788,10 +935,12 @@ const madeHere = new Set<bigint>();
 function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () => void; request: PayRequest | null }) {
   const book = useRef<JobBook>(null as never);
   book.current ??= new JobBook(browserStore, d.pool, keys);
-  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current);
+  const gifts = useRef<GiftBook>(null as never);
+  gifts.current ??= new GiftBook(browserStore, d.pool, keys);
+  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current, gifts.current);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [tab, setTab] = useState<Tab>(request ? 'Pay' : 'Overview');
-  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, go: setTab }).current;
+  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, gifts: gifts.current, go: setTab }).current;
   const Pane = TABS[tab];
   const count = scan.movements.filter((m) => m.amount > 0n).length;
   return (
@@ -837,16 +986,19 @@ function Watch({ d, keys, lock }: { d: Deployment; keys: ViewKeys; lock: () => v
 }
 
 /** Read once, then taken out of the address bar and the history entry. */
-const asked = ((): { request: PayRequest | null; error: string } => {
+const asked = ((): { request: PayRequest | null; gift?: Gift | null; error: string } => {
   if (!location.hash) return { request: null, error: '' };
   try {
-    return { request: decodeRequest(location.hash), error: '' };
+    return { request: decodeRequest(location.hash), gift: decodeGift(location.hash), error: '' };
   } catch {
-    return { request: null, error: 'This payment link is damaged. Ask for a new one.' };
+    return { request: null, error: 'This link is damaged. Ask for it again.' };
   } finally {
     history.replaceState(null, '', location.pathname + location.search);
   }
 })();
+
+// A link opened in a tab that already shows the app only changes the hash.
+window.addEventListener('hashchange', () => { if (location.hash.length > 1) location.reload(); });
 
 const NAMES: Record<string, string> = { local: 'Local test chain', testnet: 'Testnet', mainnet: 'Robinhood Chain' };
 
@@ -855,7 +1007,10 @@ function App() {
   const [error, setError] = useState('');
   const [keys, setKeys] = useState<Entry | null>(null);
   useEffect(() => { loadDeployment().then(setD, (e) => setError(e.message)); }, []);
+  const [gift, setGift] = useState(asked.gift ?? null);
+  const [open, setOpen] = useState(false);
   const lock = () => setKeys(null);
+  const spender = keys && canSpend(keys) ? keys : null;
   return (
     <div className="app">
       <header className="wrap bar"><Logo /><nav><a className="hide-m" href="/docs.html">Docs</a><span className="chip">{d ? NAMES[d.network] : error ? 'Offline' : 'Connecting'}</span></nav></header>
@@ -863,6 +1018,7 @@ function App() {
         {d?.network === 'mainnet' && <div className="wrap"><div className="say warn" style={{ marginTop: 18 }}>Real funds, unaudited code. Only put in what you can afford to lose.</div></div>}
         {!keys && (asked.request || asked.error) && <div className="gate" style={{ marginBottom: -40 }}><div className={`say ${asked.error ? 'bad' : ''}`}>{asked.error || `Someone asks you to pay${asked.request!.amount ? ` ${asked.request!.amount} ${asked.request!.asset ?? ''}` : ''}. Open your balance to continue.`}</div></div>}
         {error ? <main className="gate"><h2>Nothing to open yet</h2><p>{error}</p></main>
+          : d && gift && (spender || !open) ? <Take key={spender ? 'in' : 'out'} d={d} gift={gift} keys={spender} wantKeys={() => setOpen(true)} close={() => { setGift(null); setOpen(true); }} />
           : !keys || !d ? <Gate enter={setKeys} />
           : canSpend(keys) ? <Desk d={d} keys={keys} lock={lock} request={asked.request} /> : <Watch d={d} keys={keys} lock={lock} />}
       </div>

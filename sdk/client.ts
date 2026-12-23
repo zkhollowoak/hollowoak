@@ -4,9 +4,10 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { poolAbi } from './abi.ts';
-import { ETH, decodeCode, encodeCode, keysFromPhrase, type Hex, type Keys } from './crypto.ts';
+import { ETH, decodeCode, decodeGift, encodeCode, encodeGift, fromHex, keysFromPhrase, newGiftSecret, toHex, type Hex, type Keys } from './crypto.ts';
+import { GiftBook, giftKeys, takeAll, type GiftState, type SentGift } from './gifts.ts';
 import { JobBook, type Job } from './jobs.ts';
-import { findRelayer, pickTime, sendRelayed, type JobState, type RelayerInfo } from './relay.ts';
+import { RelayerRefused, findRelayer, pickTime, sendRelayed, type JobState, type RelayerInfo } from './relay.ts';
 import { Scanner, type Store } from './scan.ts';
 import { buildTransaction, chooseNotes, type Artifacts, type Request } from './transact.ts';
 
@@ -42,6 +43,7 @@ export class Hollowoak {
   readonly client: PublicClient;
   readonly scan: Scanner;
   private readonly book: JobBook;
+  private readonly giftBook: GiftBook;
   private readonly chain;
   private loaded = false;
   private queue: Promise<unknown> = Promise.resolve();
@@ -57,6 +59,7 @@ export class Hollowoak {
     const store = o.store ?? { get: async (k) => memory.get(k), set: async (k, v) => void memory.set(k, v) };
     this.scan = new Scanner(this.client, o.deployment.pool, BigInt(o.deployment.block), this.keys, store);
     this.book = new JobBook(store, o.deployment.pool, this.keys);
+    this.giftBook = new GiftBook(store, o.deployment.pool, this.keys);
   }
 
   /** Give this to people who want to pay you. */
@@ -75,7 +78,7 @@ export class Hollowoak {
 
   async sync(): Promise<void> {
     await this.scan.sync();
-    if (!this.loaded) { await this.book.load(this.scan); this.loaded = true; }
+    if (!this.loaded) { await this.book.load(this.scan); await this.giftBook.load(); this.loaded = true; }
     if (!(await this.scan.verified())) throw new Error('The chain does not confirm what the RPC returned. Try again or use another RPC.');
     for (const j of this.book.list) if (this.book.isOver(j, this.scan)) await this.book.remove(j.ticket, this.scan);
   }
@@ -156,12 +159,53 @@ export class Hollowoak {
     return this.spend(a, {}, 'merge', how);
   }
 
-  private spend(a: Asset, what: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, to: string, how: SendOptions): Promise<{ hash?: Hex; at?: number; fee: string }> {
+  private async fairRelayer(a: Asset) {
+    const relayer = await this.relayer();
+    const fee = a === 'ETH' ? relayer.ethFee : relayer.tokenFee;
+    const max = this.parse(this.o.maxFee?.[a] ?? (a === 'ETH' ? '0.0005' : '1'), a);
+    if (fee > max) throw new Error(`The relayer asks for ${this.format(fee, a)} ${a}. The limit is ${this.format(max, a)}.`);
+    return { relayer, fee };
+  }
+
+  /**
+   * Puts money in a link for someone without a balance. Whoever opens it first takes it. The fee for taking it is
+   * added on top. Returns the part after the address: put it behind the app's address.
+   */
+  async gift(amount: string, a: Asset, memo?: string, how: Pick<SendOptions, 'self'> = {}): Promise<{ link: string; hash?: Hex; fee: string }> {
+    const { fee } = await this.fairRelayer(a);
+    const secret = newGiftSecret();
+    const v = this.parse(amount, a) + fee;
+    const r = await this.spend(a, { pay: { to: giftKeys(secret), amount: v } }, 'gift', { self: how.self }, (tx) => this.giftBook.add(secret, tx, { amount, memo }))
+      .catch(async (e) => { if (e instanceof RelayerRefused) await this.giftBook.remove(toHex(secret)); throw e; });
+    return { link: encodeGift({ secret, memo }), hash: r.hash, fee: r.fee };
+  }
+
+  /** Links made with this balance, and whether the money is still in them. */
+  async gifts(): Promise<(SentGift & { link: string; state: GiftState })[]> {
+    await this.sync();
+    return this.giftBook.list.map((g) => ({ ...g, link: encodeGift({ secret: fromHex(g.secret), memo: g.memo }), state: this.giftBook.state(g, this.scan) }));
+  }
+
+  /** Takes the money in a link, into this balance or out to a 0x address. Also how you take back your own. */
+  async collect(link: string, to?: string, how: Pick<SendOptions, 'self'> = {}): Promise<{ asset: Asset; amount: string; hash: Hex }[]> {
+    const g = decodeGift(link);
+    if (!g) throw new Error('That is not a link with money in it.');
+    if (to !== undefined && (!isAddress(to) || BigInt(to) === 0n)) throw new Error('That is not a full 0x address.');
     return this.inTurn(async () => {
-      const relayer = how.self ? null : await this.relayer();
-      const fee = relayer ? (a === 'ETH' ? relayer.ethFee : relayer.tokenFee) : 0n;
-      const max = this.parse(this.o.maxFee?.[a] ?? (a === 'ETH' ? '0.0005' : '1'), a);
-      if (fee > max) throw new Error(`The relayer asks for ${this.format(fee, a)} ${a}. The limit is ${this.format(max, a)}.`);
+      const relayer = how.self ? null : (await this.fairRelayer('ETH'), await this.fairRelayer('USDG')).relayer;
+      const keys = giftKeys(g.secret);
+      const got = await takeAll({
+        chainId: this.o.deployment.chainId, pool: this.o.deployment.pool, keys, scan: new Scanner(this.client, this.o.deployment.pool, BigInt(this.o.deployment.block), keys),
+        artifacts: this.o.artifacts, relayer, to: to ?? this.keys, send: (tx) => (relayer ? sendRelayed(relayer, tx) : this.sendSelf(tx)),
+      });
+      await this.sync();
+      return got.map((x) => { const a: Asset = BigInt(x.asset) === 0n ? 'ETH' : 'USDG'; return { asset: a, amount: this.format(x.amount, a), hash: x.hash }; });
+    });
+  }
+
+  private spend(a: Asset, what: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, to: string, how: SendOptions, before?: (tx: Awaited<ReturnType<typeof buildTransaction>>) => Promise<void>): Promise<{ hash?: Hex; at?: number; fee: string }> {
+    return this.inTurn(async () => {
+      const { relayer, fee } = how.self ? { relayer: null, fee: 0n } : await this.fairRelayer(a);
       await this.sync();
       const asset = this.assetOf(a);
       const mine = this.scan.ready.filter((n) => BigInt(n.asset) === BigInt(asset));
@@ -177,6 +221,7 @@ export class Hollowoak {
       }
       const tx = await buildTransaction({ ...this.base(asset), inputs, fee, relayer: relayer?.address, ...what }, this.o.artifacts);
       const paid = this.format(fee, a);
+      await before?.(tx);
       if (!relayer) { const hash = await this.sendSelf(tx); await this.sync(); return { hash, fee: paid }; }
       if (how.delay) {
         const at = pickTime(how.delay);

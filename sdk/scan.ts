@@ -1,4 +1,4 @@
-import { getAbiItem, type PublicClient } from 'viem';
+import { getAbiItem, type GetLogsReturnType, type PublicClient } from 'viem';
 import { poolAbi } from './abi.ts';
 import { fromHex, nullifier, openCache, openNote, sealCache, type Hex, type Keys, type ViewKeys } from './crypto.ts';
 import type { OwnedNote } from './transact.ts';
@@ -23,6 +23,43 @@ export interface Store {
   set(key: string, value: Uint8Array): Promise<void>;
 }
 
+type PoolLogs = GetLogsReturnType<undefined, typeof events, true>;
+
+/**
+ * Reads pool events in the largest ranges the RPC accepts. This chain makes about nine blocks a second, so small
+ * fixed ranges would mean hundreds of requests within months.
+ */
+export class LogReader {
+  private step = 200_000n;
+  private max = 9_900_000n;
+
+  constructor(private client: PublicClient, private address: Hex) {}
+
+  async *read(from: bigint, head: bigint): AsyncGenerator<{ logs: PoolLogs; to: bigint }> {
+    while (from <= head) {
+      const to = from + this.step - 1n < head ? from + this.step - 1n : head;
+      let logs: PoolLogs;
+      try {
+        logs = await this.client.getLogs({ address: this.address, events, fromBlock: from, toBlock: to, strict: true });
+      } catch (e) {
+        // Providers cap the range or the reply size, so ask for less. A dead connection is not a cap.
+        const offline = (e as any)?.walk?.((x: any) => x?.name === 'HttpRequestError' && x.status === undefined);
+        if (offline || this.step <= 1000n) {
+          this.step = 200_000n;
+          this.max = 9_900_000n;
+          throw e;
+        }
+        this.step /= 2n;
+        this.max = this.step;
+        continue;
+      }
+      yield { logs, to };
+      from = to + 1n;
+      if (logs.length < 1000 && this.step < this.max) this.step = this.step * 8n < this.max ? this.step * 8n : this.max;
+    }
+  }
+}
+
 const pack = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? `n${x.toString(36)}` : x));
 const big = (x: string) => {
   let v = 0n;
@@ -40,7 +77,7 @@ export class Scanner {
   private spent = new Set<bigint>();
   private found: (OwnedNote & { nullifier: bigint | null })[] = [];
   private next: bigint;
-  private step = 200_000n;
+  private readonly reader: LogReader;
   private running: Promise<void> | null = null;
   private loaded = false;
   private savedAt = 0;
@@ -49,6 +86,7 @@ export class Scanner {
 
   constructor(private client: PublicClient, readonly pool: Hex, fromBlock: bigint, private keys: ViewKeys & Partial<Pick<Keys, 'spend'>>, private store?: Store) {
     this.next = fromBlock;
+    this.reader = new LogReader(client, pool);
     this.slot = `${pool.toLowerCase()}:${fromBlock}:${keys.owner.toString(36)}`;
   }
 
@@ -126,17 +164,7 @@ export class Scanner {
   private async run(): Promise<void> {
     if (!this.loaded) await this.load();
     const head = await this.client.getBlockNumber({ cacheTime: 0 });
-    while (this.next <= head) {
-      const to = this.next + this.step - 1n < head ? this.next + this.step - 1n : head;
-      let logs;
-      try {
-        logs = await this.client.getLogs({ address: this.pool, events, fromBlock: this.next, toBlock: to, strict: true });
-      } catch (e) {
-        // Providers cap the range or the reply size. Ask for less before giving up.
-        if (this.step <= 1000n) throw e;
-        this.step /= 4n;
-        continue;
-      }
+    for await (const { logs, to } of this.reader.read(this.next, head)) {
       const leaves: bigint[] = [];
       let work = 0;
       for (const log of logs) {

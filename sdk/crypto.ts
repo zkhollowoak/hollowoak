@@ -191,6 +191,31 @@ export function decodeRequest(hash: string): PayRequest | null {
   };
 }
 
+/** Money in a link. Whoever holds the secret can take it, so the link is cash. */
+export interface Gift { secret: Uint8Array; memo?: string }
+
+export const newGiftSecret = () => randomBytes(32);
+/** A gift is a small balance of its own. These are its 24 words. */
+export const giftPhrase = (secret: Uint8Array) => entropyToMnemonic(hkdf(sha256, secret, undefined, enc.encode('hollowoak/gift/v1'), 32), wordlist);
+
+export function encodeGift(g: Gift): string {
+  const q = new URLSearchParams({ gift: b64(concat(g.secret, sha256(g.secret).slice(0, 4))) });
+  if (g.memo) q.set('memo', g.memo.slice(0, 120));
+  return `#${q}`;
+}
+
+/** Takes a whole link or the part after the #. Null when it is not a gift, an error when it is damaged. */
+export function decodeGift(text: string): Gift | null {
+  const q = new URLSearchParams(text.trim().replace(/^[^#]*#/, ''));
+  const code = q.get('gift');
+  if (code === null) return null;
+  let raw = new Uint8Array();
+  try { raw = unb64(code); } catch { /* fails below */ }
+  const sum = sha256(raw.slice(0, 32));
+  if (raw.length !== 36 || raw.slice(32).some((x, i) => x !== sum[i])) throw new Error('This link is damaged. Ask for it again.');
+  return { secret: raw.slice(0, 32), memo: q.get('memo')?.slice(0, 120) || undefined };
+}
+
 const wordsFrom = (h: Uint8Array) => {
   const bits = fromBytes(h.slice(0, 9)) >> 6n;
   return Array.from({ length: 6 }, (_, i) => wordlist[Number((bits >> BigInt(55 - i * 11)) & 2047n)]).join(' ');

@@ -12,6 +12,9 @@ const help = `npm run oak -- <command>
   deposit  <amount> <ETH|USDG>    needs OAK_WALLET_KEY
   pay      <oak1 code> <amount> <ETH|USDG>
   withdraw <0x address> <amount> <ETH|USDG>
+  gift     <amount> <ETH|USDG> [note]   put money in a link
+  gifts                           links you made, and whether they were taken
+  collect  <link> [0x address]    take the money in a link, yours or somebody else's
   merge    <ETH|USDG>             join your two largest notes
   waiting                         payments that leave later
   cancel   <ticket>               stop one of them
@@ -22,6 +25,7 @@ const help = `npm run oak -- <command>
 
 Settings come from .env: OAK_PHRASE, OAK_WALLET_KEY, OAK_RELAYER, NETWORK, RPC_URL.`;
 
+const APP = process.env.OAK_APP ?? 'https://hollowoak.xyz/app.html';
 const { positionals: [cmd, ...args], values } = parseArgs({ allowPositionals: true, options: { in: { type: 'string' }, self: { type: 'boolean' }, force: { type: 'boolean' } } });
 const asset = (x?: string): Asset => {
   const a = x?.toUpperCase();
@@ -46,6 +50,18 @@ const commands: Record<string, () => Promise<void> | void> = {
   deposit: async () => console.log(`Deposited: ${await openFromEnv().deposit(arg(0, 'amount'), asset(args[1]))}`),
   pay: async () => told(await openFromEnv().pay(arg(0, 'payment code'), arg(1, 'amount'), asset(args[2]), { delay: delay(), self: values.self })),
   withdraw: async () => told(await openFromEnv().withdraw(arg(0, 'address'), arg(1, 'amount'), asset(args[2]), { delay: delay(), self: values.self })),
+  gift: async () => {
+    const r = await openFromEnv().gift(arg(0, 'amount'), asset(args[1]), args[2], { self: values.self });
+    console.log(`${APP}${r.link}\n\nWhoever opens this link first takes the money. Send it like cash. Fee ${r.fee}.`);
+  },
+  gifts: async () => {
+    const list = await openFromEnv().gifts();
+    if (!list.length) console.log('You made no links yet.');
+    for (const g of list) console.log(`${g.amount} ${BigInt(g.asset) === 0n ? 'ETH' : 'USDG'}, ${new Date(g.at * 1000).toLocaleString()}, ${{ missing: 'not on the chain', waiting: 'not taken yet', taken: 'taken' }[g.state]}\n  ${APP}${g.link}`);
+  },
+  collect: async () => {
+    for (const x of await openFromEnv().collect(arg(0, 'link'), args[1], { self: values.self })) console.log(`Took ${x.amount} ${x.asset}: ${x.hash}`);
+  },
   merge: async () => told(await openFromEnv().merge(asset(args[0]), { self: values.self })),
   waiting: async () => {
     const list = await openFromEnv().waiting();

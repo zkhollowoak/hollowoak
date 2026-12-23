@@ -185,6 +185,9 @@ label.check input { width: 19px; min-height: 19px; height: 19px; margin: 3px 0 0
 .chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
 .chips button { font: inherit; padding: 5px 11px; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; cursor: pointer; }
 .chips button:hover, .chips button:focus-visible { border-color: currentColor; }
+.ways { margin-bottom: 26px; }
+.ways button { font-size: 15px; padding: 8px 13px; }
+.ways button[aria-pressed='true'] { background: var(--ink); color: var(--birch); border-color: var(--ink); }
 .bal small { display: block; font-size: 13px; }
 @media (max-width: 620px) { .steps li { grid-template-columns: 34px minmax(0, 1fr); } .steps li > .row { grid-column: 2; } }
 
@@ -196,3 +199,16 @@ label.check input { width: 19px; min-height: 19px; height: 19px; margin: 3px 0 0
 .tour dt { font: 500 1.5rem/1.15 var(--serif); }
 .tour dd { margin: 6px 0 0; color: var(--soft); }
 @media (max-width: 860px) { .tour dl { grid-template-columns: 1fr; } }
+
+h1, h2, h3 { font-variant-numeric: lining-nums; }
+
+/* live */
+.live { padding: 56px 0 100px; max-width: 760px; margin-inline: auto; }
+.live h1 { font-size: clamp(2.6rem, 5vw, 4rem); }
+.live h1 em { color: var(--ember); }
+.live section { margin-top: 60px; display: grid; gap: 18px; }
+.live h2 { font-size: 2.3rem; }
+.live .end { text-align: right; }
+.live ul:not(.list) { margin: 0; padding-left: 1.2em; } .live ul:not(.list) li { margin-bottom: 9px; }
+.sum.wide { gap: 12px 24px; font-size: 17px; }
+@media (max-width: 860px) { .live { padding: 36px 0 70px; } .live section { margin-top: 46px; } }

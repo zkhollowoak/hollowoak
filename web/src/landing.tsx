@@ -61,7 +61,7 @@ mount(
       </picture>
       <div className="wrap bar">
         <Logo />
-        <nav><a className="hide-m" href="#hidden">What is hidden</a><a href="/docs.html">Docs</a><a className="btn small" href="/app.html">Open app</a></nav>
+        <nav><a className="hide-m" href="#hidden">What is hidden</a><a className="hide-m" href="/live.html">Live</a><a href="/docs.html">Docs</a><a className="btn small" href="/app.html">Open app</a></nav>
       </div>
       <div className="wrap text">
         <h1>Leave it in the oak. <em>Nobody sees who collects it.</em></h1>
@@ -124,6 +124,8 @@ mount(
         <dl>
           <div><dt>Pay ten people at once</dt><dd>Mix private codes with plain 0x addresses, with random pauses between them.</dd></div>
           <div><dt>Show one payment, not all</dt><dd>A signed receipt opens a single note to a single reader.</dd></div>
+          <div><dt>Pay someone without a balance</dt><dd>Put money in a link. They pick the address, and you can take it back until they do.</dd></div>
+          <div><dt>Check it yourself</dt><dd>The <a href="/live.html">live page</a> reads the pool in your browser and lets you make a real proof.</dd></div>
           <div><dt>Leave without us</dt><dd>If the site and the relayer vanish, the command line still gets your funds out.</dd></div>
           <div><dt>Give an agent an allowance</dt><dd>An AI agent can pay up to your daily limit and never gets the 24 words from our server.</dd></div>
         </dl>

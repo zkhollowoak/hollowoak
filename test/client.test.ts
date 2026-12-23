@@ -3,10 +3,11 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
-import { toHex as hexOf } from 'viem';
+import { HttpRequestError, toHex as hexOf } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { Hollowoak } from '../sdk/client.ts';
-import { newPhrase, openRequest, relayerSeal, sealRequest, type Hex } from '../sdk/crypto.ts';
+import { decodeGift, encodeGift, newGiftSecret, newPhrase, openRequest, relayerSeal, sealRequest, type Hex } from '../sdk/crypto.ts';
+import { LogReader } from '../sdk/scan.ts';
 import { cancelJob, findRelayer, jobState, newTicket, pickTime, sendLater } from '../sdk/relay.ts';
 import { fileStore } from '../scripts/open.ts';
 import { buildTransaction } from '../sdk/transact.ts';
@@ -21,6 +22,7 @@ const wallet = mnemonicToAccount('test test test test test test test test test t
 const open = (phrase: string, dir: string) => new Hollowoak({
   deployment: relayer.deployment, phrase, artifacts, store: fileStore(`${relayer.dir}/${dir}`), walletKey: hexOf(wallet.getHdKey().privateKey!),
 });
+const phraseOf = (o: Hollowoak) => (o as any).o.phrase as string;
 const wei = (who: Hex) => env.client.getBalance({ address: who });
 const until = async (ok: () => Promise<boolean>) => {
   for (let i = 0; !(await ok()); i++) {
@@ -120,6 +122,77 @@ test('a relayer that disappears cannot lock notes', async () => {
   await cleo.pay(ben.code, '0.1', 'ETH', { delay: 3600 }).then(() => assert.fail(), (e) => assert.match(e.message, /already wait/));
   await cleo.pay(ben.code, '0.1', 'ETH'); // spending the notes kills the old proof
   assert.ok(job.ticket);
+});
+
+test('money in a link: anyone with it can take it once, and the sender can take it back', async () => {
+  const dora = open(newPhrase(), 'dora');
+  await dora.deposit('0.4', 'ETH');
+  const { ethFee } = await dora.relayer();
+  const a = await dora.gift('0.1', 'ETH', 'lunch & <b>');
+  assert.equal(decodeGift(`https://x.test/app.html${a.link}`)!.memo, 'lunch & <b>');
+  assert.equal((await dora.gifts())[0].state, 'waiting');
+
+  const eli = open(newPhrase(), 'eli');
+  const [got] = await eli.collect(a.link);
+  assert.deepEqual([got.asset, got.amount], ['ETH', '0.1'], 'the fee for taking it was paid by the sender');
+  assert.equal((await eli.balance()).ETH.total, '0.1');
+  await assert.rejects(ben.collect(a.link), /already took/);
+
+  const again = open(phraseOf(dora), 'dora'); // the list survives closing the app
+  assert.equal((await again.gifts())[0].state, 'taken');
+
+  const b = await again.gift('0.05', 'ETH');
+  const to = '0x00000000000000000000000000000000000beef6';
+  await eli.collect(b.link, to);
+  assert.equal(await wei(to), 5n * 10n ** 16n);
+
+  const c = await again.gift('0.05', 'ETH');
+  const before = Number((await again.balance()).ETH.total);
+  await again.collect(c.link);
+  assert.ok(Math.abs(Number((await again.balance()).ETH.total) - before - 0.05) < 1e-9);
+  assert.ok(ethFee > 0n);
+});
+
+test('a link is written down before money moves, and a failed one leaves nothing behind', async () => {
+  const fay = open(newPhrase(), 'fay');
+  await assert.rejects(fay.gift('0.1', 'ETH'), /is ready/);
+  assert.equal((await fay.gifts()).length, 0);
+  const secret = newGiftSecret();
+  await assert.rejects(fay.collect(encodeGift({ secret })), /no money behind/);
+  const link = encodeGift({ secret });
+  assert.throws(() => decodeGift(link.slice(0, -1)), /damaged/);
+  assert.throws(() => decodeGift('#gift='), /damaged/);
+  assert.throws(() => decodeGift('#gift=%%%'), /damaged/);
+  assert.equal(decodeGift('#pay=abc'), null);
+});
+
+test('the log reader grows its range, and backs off when the RPC refuses', async () => {
+  const asked: bigint[] = [];
+  const reader = new LogReader({ getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+    const n = toBlock - fromBlock + 1n; asked.push(n);
+    if (n > 2_000_000n) throw new Error('too wide');
+    return [];
+  } } as never, env.pool);
+  let next = 0n;
+  for await (const { to } of reader.read(0n, 30_000_000n)) { assert.ok(to >= next); next = to + 1n; }
+  assert.equal(next, 30_000_001n);
+  assert.ok(asked.length < 30, `${asked.length} requests`);
+});
+
+test('a dropped connection does not leave the log reader with tiny ranges', async () => {
+  let down = true;
+  const asked: bigint[] = [];
+  const reader = new LogReader({ getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+    asked.push(toBlock - fromBlock);
+    if (down) throw new HttpRequestError({ url: 'http://x', cause: new Error('fetch failed') });
+    return [];
+  } } as never, env.pool);
+  const all = async () => { for await (const _ of reader.read(0n, 30_000_000n)); };
+  await assert.rejects(all());
+  assert.equal(asked.length, 1);
+  down = false;
+  await all();
+  assert.ok(asked.length < 10);
 });
 
 test('an agent can read, and spends only within the daily limit', async () => {

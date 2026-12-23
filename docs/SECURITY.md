@@ -22,6 +22,7 @@ Status: not audited. [AUDIT.md](AUDIT.md) is the package for auditors, with the 
 - **Deposits end.** Groth16 soundness is the part that quantum computers break. A fixed end date and caps limit what can be at stake. Withdrawals have no end date, so funds left behind remain exposed.
 - **Sealed requests.** Requests to the relayer are encrypted with X-Wing and padded to one size, so a proxy that ends HTTPS does not see them.
 - **Written down before sending.** The app saves a delayed payment before the relayer gets it. If the answer is lost, the notes stay reserved until the relayer says what happened, so nobody pays twice.
+- **Links are cash.** A money link carries a 32-byte secret after the `#`, which browsers do not send to servers. The secret makes the keys of a small balance. Whoever holds the link can take it: the receiver, the maker, or anyone who reads the chat. The maker also knows the note, so the maker can tell which transaction took it. The app writes the link down, encrypted, before the money moves.
 - **Depth 32.** A full tree would block withdrawals, because every transaction inserts notes. 2^32 leaves makes filling it impractical.
 - **Roots never expire.** The tree only grows, so an old root cannot prove anything false. Slow users do not get stuck.
 

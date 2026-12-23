@@ -29,10 +29,12 @@ The pool holds at most 1 ETH and 2,500 USDG. Deposits close on 21 June 2027.
 |---|---|
 | **Pay** | One person, or up to ten at once. Mix private codes and public 0x addresses |
 | **Pay later** | The relayer sends it at a random time, up to seven days ahead. You can close the app, and cancel until it leaves |
+| **Pay without a code** | Put money in a link. The other side picks the address, and you can take it back until then |
 | **Get paid** | Reusable payment codes with six check words, and payment links |
 | **Prove it** | Receipts signed with ML-DSA-65, CSV statements, viewing keys |
 | **Stay hidden** | A check-up for things that give you away, common amounts, your own RPC and relayer |
 | **Get out** | Send from your own wallet if every relayer is down, or from the command line if the site is gone |
+| **Check it** | A [live page](https://hollowoak.xyz/live.html) that reads the pool in your browser, and lets you make a proof for the real verifier |
 | **Build on it** | TypeScript client, command line, and a server for AI agents with daily limits |
 
 The contract has no owner, no pause and no upgrade. Caps and the end date for deposits are fixed at deployment. Withdrawals never end.

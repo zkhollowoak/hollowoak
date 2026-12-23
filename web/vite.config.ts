@@ -18,5 +18,5 @@ const lockdown = {
 export default defineConfig({
   plugins: [react(), lockdown],
   server: { fs: { allow: ['..'] } },
-  build: { outDir: '../dist', emptyOutDir: true, chunkSizeWarningLimit: 1500, rollupOptions: { input: ['index', 'app', 'docs'].map((n) => `${import.meta.dirname}/${n}.html`) } },
+  build: { outDir: '../dist', emptyOutDir: true, chunkSizeWarningLimit: 1500, rollupOptions: { input: ['index', 'app', 'docs', 'live'].map((n) => `${import.meta.dirname}/${n}.html`) } },
 });

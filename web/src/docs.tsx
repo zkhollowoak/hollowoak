@@ -4,7 +4,7 @@ const nav = [['start', 'Start here'], ['use', 'Using the app'], ['how', 'How it 
 
 mount(
   <>
-    <header className="wrap bar"><Logo /><nav><a className="btn small" href="/app.html">Open app</a></nav></header>
+    <header className="wrap bar"><Logo /><nav><a className="hide-m" href="/live.html">Live</a><a className="btn small" href="/app.html">Open app</a></nav></header>
     <main className="wrap docs">
       <aside aria-label="On this page">{nav.map(([id, t]) => <a key={id} href={`#${id}`}>{t}</a>)}</aside>
       <article>
@@ -44,6 +44,7 @@ mount(
         <h2 id="tools">Requests, receipts, records</h2>
         <ul>
           <li><strong>Payment link.</strong> Holds your code, an amount and a short reason. All of it sits after the # sign, a part of the address that browsers do not send to servers.</li>
+          <li><strong>Money in a link.</strong> For someone without a balance. The money sits in the pool under keys made from the link, and whoever opens the link first can take it, to a 0x address or into a private balance. You pay the fee for both steps and can take the money back until then. Anyone who can read the chat you send it in can take it too. You, as the maker, can see when it was taken and match that to the transaction that took it. The list of your links is on your device only, and your 24 words do not restore it.</li>
           <li><strong>Pay many.</strong> Up to ten payments, one after another, to payment codes or 0x addresses. A payment to an 0x address is a withdrawal, so that address and amount are public. Each has its own fee, and you can add random pauses. If one stops, the unpaid lines stay in the form.</li>
           <li><strong>Leave later.</strong> The relayer holds a finished payment and sends it at a random time, up to four and a half days later in the app. You can close the page, and cancel until it leaves. The notes it uses are reserved until then, including your change.</li>
           <li><strong>Receipt.</strong> Opens one note to one reader. It is signed with ML-DSA-65, a post-quantum signature, and the reader sees the signer's six words.</li>
@@ -72,6 +73,7 @@ mount(
         <p>The same functions work without this site: as a TypeScript client, on the command line, and as a server for AI agents. An agent can only read until you set a daily limit.</p>
         <pre>{`npm run oak -- balance
 npm run oak -- pay oak1… 25 USDG --in 6h
+npm run oak -- gift 20 USDG "for lunch"        # money in a link
 npm run oak -- withdraw 0x… 50 USDG --self   # without a relayer
 npm run mcp                                  # for AI agents`}</pre>
         <p>All commands and settings are in <a href="https://github.com/zkhollowoak/hollowoak/blob/main/docs/SDK.md">docs/SDK.md</a>.</p>
