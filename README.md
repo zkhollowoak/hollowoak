@@ -4,7 +4,20 @@
 
 Private payments in ETH and USDG on Robinhood Chain. Deposit, pay people inside the pool, withdraw to a new address through a relayer. Notes are encrypted with ML-KEM-768 and X25519 together, so a copy of the chain saved today should stay unreadable even to a quantum computer.
 
-> **Not audited. Not deployed to mainnet yet.** When it is, the addresses will be in `web/public/deployments/mainnet.json`. Independent project, not affiliated with Robinhood.
+> **Live on Robinhood Chain mainnet since 2026-12-23, and not audited.** A flaw can lose everything in the pool, and nobody can pause it or return funds. The proving key has a single contributor, the project itself. Only use what you can afford to lose. Independent project, not affiliated with Robinhood.
+
+App: [hollowoak.xyz](https://hollowoak.xyz)
+
+| Contract | Address |
+|---|---|
+| Pool | [`0x0c4f6cd047593c3ceda44c7d3853cdd5f3dc68f0`](https://robinhoodchain.blockscout.com/address/0x0c4f6cd047593c3ceda44c7d3853cdd5f3dc68f0) |
+| Groth16 verifier | [`0x06c10799f0d5e556bef968c55aef6db7e47fc78b`](https://robinhoodchain.blockscout.com/address/0x06c10799f0d5e556bef968c55aef6db7e47fc78b) |
+| Poseidon library | [`0x2956d12dace3dab638bb3c9ec7c72a99b4c844b9`](https://robinhoodchain.blockscout.com/address/0x2956d12dace3dab638bb3c9ec7c72a99b4c844b9) |
+| USDG, by its issuer | [`0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`](https://robinhoodchain.blockscout.com/address/0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168) |
+
+The source of all three project contracts is verified on [Sourcify](https://sourcify.dev). Repeat it with `node scripts/verify-source.mjs`.
+
+The pool holds at most 1 ETH and 2,500 USDG. Deposits close on 21 June 2027.
 
 ![The app on a local test chain, with one payment set to leave later](web/public/app.webp)
 

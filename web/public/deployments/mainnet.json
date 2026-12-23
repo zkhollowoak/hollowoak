@@ -1,0 +1,17 @@
+{
+  "network": "mainnet",
+  "chainId": 4663,
+  "rpc": "https://rpc.mainnet.chain.robinhood.com",
+  "explorer": "https://robinhoodchain.blockscout.com",
+  "relayers": [
+    "https://hollowoak.xyz/relayer"
+  ],
+  "pool": "0x0c4f6cd047593c3ceda44c7d3853cdd5f3dc68f0",
+  "token": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+  "verifier": "0x06c10799f0d5e556bef968c55aef6db7e47fc78b",
+  "poseidon": "0x2956d12dace3dab638bb3c9ec7c72a99b4c844b9",
+  "block": 144847826,
+  "until": 1813578006,
+  "ethCap": "1000000000000000000",
+  "tokenCap": "2500000000"
+}

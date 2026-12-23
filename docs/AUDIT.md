@@ -1,6 +1,6 @@
 # Audit package
 
-For a reviewer who has never seen this project. Nothing is deployed on mainnet. Please review the Git tag `audit-rc2`. Its contract and circuit are identical to `audit-rc1`. Only the relayer, SDK, app and tools changed.
+For a reviewer who has never seen this project. The pool is live on mainnet without an audit, at `0x0c4f6cd047593c3ceda44c7d3853cdd5f3dc68f0`, with caps of 1 ETH and 2,500 USDG. Please review the Git tag `audit-rc2`. Its contract and circuit are identical to `audit-rc1`. Only the relayer, SDK, app and tools changed.
 
 This page and the checks below come from the project itself, with AI help. They are preparation, not an audit.
 
