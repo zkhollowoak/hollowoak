@@ -9,8 +9,10 @@ import { GiftBook, giftKeys, takeAll, type GiftState, type SentGift } from './gi
 import { JobBook, type Job } from './jobs.ts';
 import { RelayerRefused, findRelayer, pickTime, sendRelayed, type JobState, type RelayerInfo } from './relay.ts';
 import { Scanner, type Store } from './scan.ts';
+import { ProofBook, checkFunds, decodeFunds, fundsAsset, proveFunds, type FundsVerdict, type MadeProof } from './funds.ts';
+import { readSealedText, seal, sealedText, unseal, type Opened } from './seal.ts';
 import { Swapper, type Swap, type Step } from './swap.ts';
-import { buildTransaction, chooseNotes, type Artifacts, type Request } from './transact.ts';
+import { buildTransaction, chooseNotes, type OwnedNote, type Artifacts, type Request } from './transact.ts';
 
 export type Asset = 'ETH' | 'USDG';
 const DECIMALS = { ETH: 18, USDG: 6 };
@@ -45,6 +47,7 @@ export class Hollowoak {
   readonly scan: Scanner;
   private readonly book: JobBook;
   private readonly giftBook: GiftBook;
+  private readonly proofBook: ProofBook;
   /** Private swaps, step by step. `swap` does it all in one call. */
   readonly swapper: Swapper;
   private readonly chain;
@@ -63,6 +66,7 @@ export class Hollowoak {
     this.scan = new Scanner(this.client, o.deployment.pool, BigInt(o.deployment.block), this.keys, store);
     this.book = new JobBook(store, o.deployment.pool, this.keys);
     this.giftBook = new GiftBook(store, o.deployment.pool, this.keys);
+    this.proofBook = new ProofBook(store, o.deployment.pool, this.keys);
     this.swapper = new Swapper({
       client: this.client, chain: this.chain, transport: http(rpc), pool: o.deployment.pool, token: o.deployment.token, keys: this.keys, scan: this.scan, store, artifacts: o.artifacts,
       leave: (a, amount, to, before) => this.spend(a, { withdraw: amount, recipient: to }, to, {}, (tx) => before(tx.proof.nullifiers.map(String))),
@@ -85,7 +89,7 @@ export class Hollowoak {
 
   async sync(): Promise<void> {
     await this.scan.sync();
-    if (!this.loaded) { await this.book.load(this.scan); await this.giftBook.load(); await this.swapper.load(); this.loaded = true; }
+    if (!this.loaded) { await this.book.load(this.scan); await this.giftBook.load(); await this.swapper.load(); await this.proofBook.load(); this.loaded = true; }
     if (!(await this.scan.verified())) throw new Error('The chain does not confirm what the RPC returned. Try again or use another RPC.');
     for (const j of this.book.list) if (this.book.isOver(j, this.scan)) await this.book.remove(j.ticket, this.scan);
   }
@@ -227,7 +231,61 @@ export class Hollowoak {
     return this.swapper.run(s.i, say);
   }
 
-  private spend(a: Asset, what: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, to: string, how: SendOptions, before?: (tx: Awaited<ReturnType<typeof buildTransaction>>) => Promise<void>): Promise<{ hash?: Hex; at?: number; fee: string }> {
+  /** How much $HOLLOW an amount of private ETH buys now. */
+  async quoteHollow(amount: string): Promise<{ gives: string; impactPercent: number }> {
+    const q = await this.swapper.quoteHollow(this.parse(amount, 'ETH'));
+    return { gives: formatUnits(q.out, 18), impactPercent: Math.round(q.impact * 100) / 100 };
+  }
+
+  /** Buys $HOLLOW with private ETH, for a 0x address. The pool cannot hold $HOLLOW, so it does not come back in. */
+  async buyHollow(amount: string, to: string, slippage = 3, say?: (step: Step) => void): Promise<Swap> {
+    const v = this.parse(amount, 'ETH');
+    if (!(slippage > 0 && slippage <= 15)) throw new Error('Slippage must be above 0 and at most 15 percent.');
+    await this.sync();
+    if (v > this.scan.readyBalance(ETH)) throw new Error('That is more than your ready balance.');
+    const { out } = await this.swapper.quoteHollow(v);
+    const s = await this.swapper.start('ETH', v, out * BigInt(10_000 - Math.round(slippage * 100)) / 10_000n, to as Hex);
+    return this.swapper.run(s.i, say);
+  }
+
+  /** Shows that this balance holds at least `amount`, and nothing else. `note` says who it is for. Sends nothing. */
+  proveFunds(amount: string, a: Asset, note: string): Promise<string> {
+    return this.inTurn(async () => {
+      await this.sync();
+      const { chainId, pool } = this.o.deployment;
+      return (await this.proofBook.add(await proveFunds({ chainId, pool, keys: this.keys, scan: this.scan, asset: this.assetOf(a), min: this.parse(amount, a), note }, this.o.artifacts))).link;
+    });
+  }
+
+  /** Judges somebody's proof with the deployed contracts. `holds` is about this moment. */
+  async checkFunds(link: string): Promise<{ verdict: FundsVerdict; atLeast: string; asset: Asset; note: string }> {
+    const p = decodeFunds(link);
+    if (!p) throw new Error('This is not a proof of funds.');
+    const a = fundsAsset(p);
+    return { verdict: await checkFunds(this.client, this.o.deployment, p), atLeast: this.format(p.min, a), asset: a, note: p.note };
+  }
+
+  /** Proofs made here. `over` means its notes have moved, so it no longer holds. */
+  async proofs(): Promise<(MadeProof & { over: boolean })[]> {
+    await this.sync();
+    return this.proofBook.list.map((m) => ({ ...m, over: this.proofBook.over(m, this.scan) }));
+  }
+
+  /** Moves the notes of a proof to yourself in private, so its reader cannot follow what you do next. */
+  async endProof(link: string, how: Pick<SendOptions, 'self'> = {}) {
+    await this.sync();
+    const m = this.proofBook.list.find((x) => x.link === link);
+    if (!m) throw new Error('There is no such proof.');
+    const notes = this.proofBook.notes(m, this.scan);
+    if (!notes.length || this.proofBook.over(m, this.scan)) throw new Error('The notes of this proof have moved already.');
+    return this.spend(BigInt(notes[0].asset) === 0n ? 'ETH' : 'USDG', {}, 'end proof', how, undefined, notes);
+  }
+
+  /** Seals a text to a payment code and signs it. Off chain, post-quantum. */
+  seal = (code: string, text: string, sign = true) => sealedText(seal(decodeCode(code), new TextEncoder().encode(text), sign ? { sign: this.keys } : {}));
+  unseal = (sealed: string | Uint8Array): Opened => unseal(typeof sealed === 'string' ? readSealedText(sealed) : sealed, this.keys);
+
+  private spend(a: Asset, what: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, to: string, how: SendOptions, before?: (tx: Awaited<ReturnType<typeof buildTransaction>>) => Promise<void>, fixed?: OwnedNote[]): Promise<{ hash?: Hex; at?: number; fee: string }> {
     return this.inTurn(async () => {
       const { relayer, fee } = how.self ? { relayer: null, fee: 0n } : await this.fairRelayer(a);
       await this.sync();
@@ -235,7 +293,10 @@ export class Hollowoak {
       const mine = this.scan.ready.filter((n) => BigInt(n.asset) === BigInt(asset));
       const amount = what.pay?.amount ?? what.withdraw ?? 0n;
       let inputs;
-      if (amount) {
+      if (fixed) {
+        inputs = fixed;
+        if (inputs.reduce((s, n) => s + n.amount, 0n) < fee) throw new Error('These notes are smaller than the fee.');
+      } else if (amount) {
         if (amount + fee > this.scan.readyBalance(asset)) throw new Error(`This needs ${this.format(amount + fee, a)} ${a} with the fee. ${this.format(this.scan.readyBalance(asset), a)} is ready.`);
         inputs = chooseNotes(mine, amount + fee);
         if (!inputs) throw new Error('This amount needs more than two notes. Merge first.');

@@ -1,4 +1,5 @@
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
 // Built pages may run only their own scripts. Proving needs WebAssembly and blob workers. Connections stay open to
@@ -15,8 +16,16 @@ const lockdown = {
   ],
 };
 
+/** One skill file for agents, kept in the repository and served by the site. */
+const skill = {
+  name: 'skill',
+  configureServer: (s: any) => { s.middlewares.use('/skill.md', (_: unknown, r: any) => { r.setHeader('content-type', 'text/plain; charset=utf-8'); r.end(readFileSync(SKILL)); }); },
+  generateBundle(this: any) { this.emitFile({ type: 'asset', fileName: 'skill.md', source: readFileSync(SKILL) }); },
+};
+const SKILL = `${import.meta.dirname}/../skills/hollowoak/SKILL.md`;
+
 export default defineConfig({
-  plugins: [react(), lockdown],
+  plugins: [react(), lockdown, skill],
   server: { fs: { allow: ['..'] } },
-  build: { outDir: '../dist', emptyOutDir: true, chunkSizeWarningLimit: 1500, rollupOptions: { input: ['index', 'app', 'docs', 'live'].map((n) => `${import.meta.dirname}/${n}.html`) } },
+  build: { outDir: '../dist', emptyOutDir: true, chunkSizeWarningLimit: 1500, rollupOptions: { input: ['index', 'app', 'docs', 'live', 'tools'].map((n) => `${import.meta.dirname}/${n}.html`) } },
 });

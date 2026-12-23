@@ -44,7 +44,11 @@ mount(
         <h2 id="tools">Requests, receipts, records</h2>
         <ul>
           <li><strong>Payment link.</strong> Holds your code, an amount and a short reason. All of it sits after the # sign, a part of the address that browsers do not send to servers.</li>
-          <li><strong>Swap.</strong> ETH to USDG or back. The relayer takes the money out to an address that is used once. That address trades on Uniswap and puts the result back into your balance. The trade, its size and the address are public. Whose they are is not. You set the worst price you accept. If the page closes halfway, continue or put the money back under Swap, also on another device with your 24 words. Swapping USDG needs a little private ETH for network fees. $HOLLOW cannot be swapped here, because the pool cannot hold it.</li>
+          <li><strong>Swap.</strong> ETH to USDG or back. The relayer takes the money out to an address that is used once. That address trades on Uniswap and puts the result back into your balance. The trade, its size and the address are public. Whose they are is not. You set the worst price you accept. If the page closes halfway, continue or put the money back under Swap, also on another device with your 24 words. Swapping USDG needs a little private ETH for network fees. $HOLLOW cannot come back into your balance, because the pool cannot hold it.</li>
+          <li><strong>Buy $HOLLOW.</strong> The same path with private ETH, but the tokens go to an address you choose. That address and the purchase are public. Who paid is not, as long as nobody can tie the address or the moment to you.</li>
+          <li><strong>Proof of funds.</strong> A link that says its maker holds at least an amount. It is the pool's own withdrawal proof, bound to your text instead of a payment, so the contract can never pay out on it. Anyone can check it on the <a href="/tools.html">Tools page</a> against the live contracts. It holds until those notes move, and its reader can see which transaction moved them. End it first if that matters. The app then moves the notes to yourself in private.</li>
+          <li><strong>Sealed letters.</strong> Messages and files for the owner of a payment code, sealed with X-Wing and signed with ML-DSA-65 if you like. They go over any channel and touch no chain. If someone gets your 24 words later, they can open every letter they kept.</li>
+          <li><strong>Key check.</strong> Tells whether an address has shown its public key on six chains, which is what a quantum computer would need.</li>
           <li><strong>Money in a link.</strong> For someone without a balance. The money sits in the pool under keys made from the link, and whoever opens the link first can take it, to a 0x address or into a private balance. You pay the fee for both steps and can take the money back until then. Anyone who can read the chat you send it in can take it too. You, as the maker, can see when it was taken and match that to the transaction that took it. The list of your links is on your device only, and your 24 words do not restore it.</li>
           <li><strong>Pay many.</strong> Up to ten payments, one after another, to payment codes or 0x addresses. A payment to an 0x address is a withdrawal, so that address and amount are public. Each has its own fee, and you can add random pauses. If one stops, the unpaid lines stay in the form.</li>
           <li><strong>Leave later.</strong> The relayer holds a finished payment and sends it at a random time, up to four and a half days later in the app. You can close the page, and cancel until it leaves. The notes it uses are reserved until then, including your change.</li>
@@ -72,10 +76,12 @@ mount(
         </ul>
 
         <h2 id="build">SDK and agents</h2>
-        <p>The same functions work without this site: as a TypeScript client, on the command line, and as a server for AI agents. An agent can only read until you set a daily limit.</p>
+        <p>The same functions work without this site: as a TypeScript client, on the command line, and as a server for AI agents. An agent can only read until you set a daily limit. Give it the <a href="/skill.md">skill file</a>, which says what each tool makes public and when to ask you.</p>
         <pre>{`npm run oak -- balance
 npm run oak -- pay oak1… 25 USDG --in 6h
 npm run oak -- gift 20 USDG "for lunch"        # money in a link
+npm run oak -- prove 0.5 ETH "for Ben"        # proof of funds
+npm run oak -- hollow 0.01 0x…               # buy $HOLLOW
 npm run oak -- withdraw 0x… 50 USDG --self   # without a relayer
 npm run mcp                                  # for AI agents`}</pre>
         <p>All commands and settings are in <a href="https://github.com/zkhollowoak/hollowoak/blob/main/docs/SDK.md">docs/SDK.md</a>.</p>

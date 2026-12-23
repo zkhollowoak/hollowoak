@@ -297,7 +297,7 @@ export function signReceipt(r: Receipt, keys: Pick<Keys, 'sign'>): Receipt {
   return { ...r, by: b64(publicKey), sig: b64(ml_dsa65.sign(receiptMessage(r), secretKey)) };
 }
 
-const signerId = (pub: Uint8Array) => wordsFrom(sha256(concat(enc.encode('hollowoak/signer/v1'), pub)));
+export const signerId = (pub: Uint8Array) => wordsFrom(sha256(concat(enc.encode('hollowoak/signer/v1'), pub)));
 export const signerWords = (keys: Pick<Keys, 'sign'>) => signerId(ml_dsa65.keygen(keys.sign).publicKey);
 
 /** The signer's six words, null without a signature. Throws when the signature is wrong. */

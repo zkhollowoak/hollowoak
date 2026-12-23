@@ -1,5 +1,5 @@
 import {
-  createWalletClient, encodeFunctionData, erc20Abi, parseAbi,
+  createWalletClient, encodeAbiParameters, encodeFunctionData, encodePacked, erc20Abi, isAddress, parseAbi, parseAbiParameters, parseEventLogs,
   type Address, type Chain, type PublicClient, type Transport,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -35,10 +35,23 @@ const routerAbi = parseAbi([
   'function multicall(uint256 deadline, bytes[] data) payable returns (bytes[])',
 ]);
 
+/** $HOLLOW trades on Uniswap v4 only. The quote covers whatever the hook of its pool takes. */
+export const HOLLOW: Address = '0xEE3a7A579A06AF195322eCC769d6AcDb27e684c8';
+const V4: Record<number, { router: Address; quoter: Address }> = {
+  4663: { router: '0x8876789976dEcBfCbBbe364623C63652db8C0904', quoter: '0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94' },
+};
+const HOLLOW_POOL = { currency0: ETH, currency1: HOLLOW, fee: 0, tickSpacing: 200, hooks: '0xB496109611aAFb4F4B3792fff19F7bc80e5D65Cc' } as const;
+const v4Quoter = parseAbi(['struct Key { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }', 'function quoteExactInputSingle((Key poolKey, bool zeroForOne, uint128 exactAmount, bytes hookData) p) returns (uint256 amountOut, uint256 gasEstimate)']);
+const universalAbi = parseAbi(['function execute(bytes commands, bytes[] inputs, uint256 deadline) payable']);
+const V4_SWAP = '0x10';
+const V4_ACTIONS = [0x06, 0x0c, 0x0e] as const; // swap one pool, exact input; pay in; take everything out
+
 /** Kept on this device, encrypted. The money itself can be found again from the 24 words alone. */
 export interface Swap {
   i: number;
   from: Side;
+  /** Set when this buys $HOLLOW. It goes to this address, because the pool cannot hold it. */
+  buy?: Address;
   /** What leaves the pool, in base units. For ETH this includes network fees. */
   amount: string;
   minOut: string;
@@ -54,7 +67,7 @@ export interface Swap {
   got?: string;
   /** Rebuilt by `search`, so how the money got there is unknown. */
   found?: boolean;
-  end?: 'swapped' | 'returned' | 'sent';
+  end?: 'swapped' | 'returned' | 'sent' | 'bought';
 }
 export type Step = 'gas' | 'leave' | 'arriving' | 'trade' | 'enter' | 'over';
 export interface Quote { out: bigint; fee: number; reserve: bigint; trade: bigint }
@@ -145,6 +158,26 @@ export class Swapper {
     return { ...(await this.price(from, trade)), reserve, trade };
   }
 
+  private async priceHollow(trade: bigint): Promise<bigint> {
+    const dex = V4[this.env.chain.id];
+    if (!dex) throw new Error('$HOLLOW does not trade on this network.');
+    const r = await this.env.client.simulateContract({
+      address: dex.quoter, abi: v4Quoter, functionName: 'quoteExactInputSingle', args: [{ poolKey: HOLLOW_POOL, zeroForOne: true, exactAmount: trade, hookData: '0x' }],
+    }).catch(() => null);
+    if (!r?.result[0]) throw new Error('The exchange gives no $HOLLOW price right now. Try again in a minute.');
+    return r.result[0];
+  }
+
+  /** How much $HOLLOW an amount of private ETH buys. `impact` is how much worse than a tiny trade, in percent. */
+  async quoteHollow(amount: bigint): Promise<{ out: bigint; reserve: bigint; impact: number }> {
+    const reserve = await this.reserve();
+    const trade = amount - reserve;
+    if (trade <= 0n) throw new Error('This amount is smaller than the network fees.');
+    const tiny = trade / 1000n || 1n;
+    const [out, small] = await Promise.all([this.priceHollow(trade), this.priceHollow(tiny)]);
+    return { out, reserve, impact: Math.max(0, (1 - Number(out) / Number(trade) / (Number(small) / Number(tiny))) * 100) };
+  }
+
   /** The pool must be able to take the result back before anything leaves. */
   private async room(asset: Side, amount: bigint): Promise<void> {
     const at = { address: this.env.pool, abi: poolAbi } as const;
@@ -158,9 +191,12 @@ export class Swapper {
   }
 
   /** Writes a new swap down. Nothing moves until `run`. */
-  async start(from: Side, amount: bigint, minOut: bigint): Promise<Swap> {
+  async start(from: Side, amount: bigint, minOut: bigint, buy?: Address): Promise<Swap> {
     if (minOut <= 0n) throw new Error('A swap needs a lowest price.');
-    await this.room(other(from), minOut * 102n / 100n);
+    if (buy) {
+      if (from !== 'ETH') throw new Error('$HOLLOW is bought with ETH.');
+      if (!isAddress(buy) || [0n, BigInt(HOLLOW), BigInt(this.env.pool)].includes(BigInt(buy))) throw new Error('$HOLLOW needs a normal address of yours. Sent there, it would be lost.');
+    } else await this.room(other(from), minOut * 102n / 100n);
     let i = this.next;
     // Words that were used on another device may have used this address already.
     for (;; i++) {
@@ -168,7 +204,7 @@ export class Swapper {
       if (!h.nonce && !h.eth && !h.usdg && !h.moving) break;
       if (i > GONE) throw new Error('No unused address found.');
     }
-    const s: Swap = { i, from, amount: amount.toString(), minOut: minOut.toString(), at: Math.floor(Date.now() / 1000) };
+    const s: Swap = { i, from, ...(buy && { buy }), amount: amount.toString(), minOut: minOut.toString(), at: Math.floor(Date.now() / 1000) };
     await this.save(s);
     return s;
   }
@@ -188,6 +224,7 @@ export class Swapper {
     }
     const h = await this.holds(this.address(s.i));
     if (h.moving) return 'arriving';
+    if (s.buy) return h.eth >= BigInt(s.amount) / 2n ? 'trade' : h.nonce > 0 ? 'over' : 'arriving';
     const [mine, theirs] = s.from === 'ETH' ? [h.eth, h.usdg] : [h.usdg, h.eth];
     // Half is far from both a small gift by a stranger and a full trade, so neither can confuse this.
     if (h.nonce > 0 && theirs >= BigInt(s.minOut) / 2n) return 'enter';
@@ -199,12 +236,45 @@ export class Swapper {
   private async done(hash: Hex) {
     const r = await this.env.client.waitForTransactionReceipt({ hash });
     if (r.status !== 'success') throw new Error('A transaction failed on the chain. The money is still at the one-time address.');
+    return r;
   }
 
   private async approve(i: number, spender: Address, amount: bigint) {
     const w = this.wallet(i);
     const allowed = await this.env.client.readContract({ address: this.env.token, abi: erc20Abi, functionName: 'allowance', args: [w.account.address, spender] });
     if (allowed < amount) await this.done(await w.writeContract({ address: this.env.token, abi: erc20Abi, functionName: 'approve', args: [spender, amount] }));
+  }
+
+  private async buyHollow(s: Swap): Promise<Swap> {
+    const w = this.wallet(s.i);
+    const me = w.account.address;
+    const value = (await this.holds(me)).eth - await this.reserve();
+    if (value <= 0n) throw new Error('Network fees went up too much for this amount. Put it back, or wait.');
+    const minOut = BigInt(s.minOut);
+    const out = await this.priceHollow(value);
+    if (out < minOut) throw new PriceMoved(out);
+    const input = encodeAbiParameters(parseAbiParameters('bytes, bytes[]'), [encodePacked(['uint8', 'uint8', 'uint8'], [...V4_ACTIONS]), [
+      encodeAbiParameters(parseAbiParameters(['Swap p', 'struct Swap { Key poolKey; bool zeroForOne; uint128 amountIn; uint128 amountOutMinimum; uint256 minHopPriceX36; bytes hookData; }', 'struct Key { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }']),
+        [{ poolKey: HOLLOW_POOL, zeroForOne: true, amountIn: value, amountOutMinimum: minOut, minHopPriceX36: 0n, hookData: '0x' }]),
+      encodeAbiParameters(parseAbiParameters('address, uint256'), [ETH, value]),
+      encodeAbiParameters(parseAbiParameters('address, address, uint256'), [HOLLOW, s.buy!, 0n]),
+    ]]);
+    const { request } = await this.env.client.simulateContract({
+      account: w.account, address: V4[this.env.chain.id].router, abi: universalAbi, functionName: 'execute', args: [V4_SWAP, [input], BigInt(Math.floor(Date.now() / 1000) + 600)], value,
+    });
+    const r = await this.done(await w.writeContract(request as never));
+    const got = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: r.logs }).filter((l) => BigInt(l.address) === BigInt(HOLLOW) && BigInt(l.args.to) === BigInt(s.buy!)).reduce((t, l) => t + l.args.value, 0n);
+    await this.save({ ...this.find(s.i), end: 'bought', got: got.toString() });
+    // What was kept for fees follows, so the new address can pay for its first transaction. Losing this step loses cents.
+    await this.empty(s.i, s.buy!).catch(() => {});
+    return this.find(s.i);
+  }
+
+  private async empty(i: number, to: Address) {
+    const w = this.wallet(i);
+    const eth = await this.env.client.getBalance({ address: w.account.address });
+    const spare = (await this.env.client.getGasPrice()) * 200_000n;
+    if (eth > spare * 2n) await this.done(await w.sendTransaction({ to, value: eth - spare }));
   }
 
   private async trade(s: Swap) {
@@ -276,11 +346,12 @@ export class Swapper {
         const step = await this.step(s);
         say(step);
         if (step === 'over') {
-          if (!s.end) await this.save({ ...s, end: s.goal ?? 'swapped' });
+          if (!s.end) await this.save({ ...s, end: s.goal ?? (s.buy ? 'bought' : 'swapped') });
           return this.find(i);
         }
         if (step === 'gas') await this.take(s, 'gas', 'ETH', await this.reserve());
         else if (step === 'leave') await this.take(s, 'main', s.from, BigInt(s.amount));
+        else if (step === 'trade' && s.buy) return this.buyHollow(s);
         else if (step === 'trade') await this.trade(s);
         else if (step === 'enter') return this.enter(i, other(s.from), 'swapped');
         else {
@@ -295,7 +366,8 @@ export class Swapper {
   async reprice(i: number, slippage: bigint): Promise<bigint> {
     const s = this.find(i);
     const h = await this.holds(this.address(i));
-    const { out } = await this.price(s.from, s.from === 'ETH' ? h.eth - await this.reserve() : h.usdg);
+    const trade = s.from === 'ETH' ? h.eth - await this.reserve() : h.usdg;
+    const out = s.buy ? await this.priceHollow(trade) : (await this.price(s.from, trade)).out;
     const minOut = out * (10_000n - slippage) / 10_000n;
     await this.save({ ...s, minOut: minOut.toString() });
     return minOut;
@@ -318,9 +390,7 @@ export class Swapper {
       const s = this.find(i);
       const h = await this.holds(w.account.address);
       if (h.usdg > 0n) await this.done(await w.writeContract({ address: this.env.token, abi: erc20Abi, functionName: 'transfer', args: [to, h.usdg] }));
-      const eth = await this.env.client.getBalance({ address: w.account.address });
-      const spare = (await this.env.client.getGasPrice()) * 200_000n;
-      if (eth > spare * 2n) await this.done(await w.sendTransaction({ to, value: eth - spare }));
+      await this.empty(i, to);
       await this.save({ ...s, end: 'sent' });
     });
   }

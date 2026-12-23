@@ -223,3 +223,11 @@ footer .token { flex-basis: 100%; }
 /* swaps */
 .swaps li { flex-wrap: wrap; }
 .sum dd:empty::before { content: '\2013'; }
+
+/* tools */
+textarea.short { min-height: 76px; }
+textarea.plain { font: 400 16px/1.5 var(--sans); word-break: normal; }
+input[type='file'] { padding: 10px 13px; }
+input[type='file']::file-selector-button { font: 500 14px var(--sans); margin-right: 12px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+.letter { font: 500 1.5rem/1.35 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pane > h2 + .ways { margin-top: 24px; }

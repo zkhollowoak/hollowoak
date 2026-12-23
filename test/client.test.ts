@@ -208,8 +208,13 @@ test('an agent can read, and spends only within the daily limit', async () => {
   const use = async (name: string, args: object = {}) => (await call('tools/call', { name, arguments: args })).result;
   try {
     assert.equal((await call('initialize', { protocolVersion: '2025-06-18' })).result.serverInfo.name, 'hollowoak');
-    assert.equal((await call('tools/list')).result.tools.length, 7);
+    assert.equal((await call('tools/list')).result.tools.length, 18);
     assert.ok(JSON.parse((await use('get_balance')).content[0].text).ETH);
+    const link = (await use('prove_funds', { amount: '0.05', asset: 'ETH', note: 'For the agent test' })).content[0].text;
+    assert.equal(JSON.parse((await use('check_funds', { link })).content[0].text).verdict, 'holds');
+    const sealed = (await use('seal_message', { code: ben.code, text: 'hello ben' })).content[0].text;
+    assert.equal(new TextDecoder().decode(ben.unseal(sealed).data), 'hello ben');
+    assert.match((await use('buy_hollow', { amount: '0.5', to: '0x00000000000000000000000000000000000Bee77' })).content[0].text, /Over the daily limit/);
     assert.match((await use('pay', { code: ben.code, amount: '1', asset: 'USDG' })).content[0].text, /Spending USDG is off/);
     assert.match((await use('pay', { code: ben.code, amount: '0.5', asset: 'ETH' })).content[0].text, /Over the daily limit/);
     const [first, second] = await Promise.all([0, 1].map(() => use('pay', { code: ben.code, amount: '0.06', asset: 'ETH' })));

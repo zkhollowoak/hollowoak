@@ -195,7 +195,7 @@ function Page() {
   useEffect(() => { loadDeployment().then(setD, (e) => setError(e.message)); }, []);
   return (
     <div className="app">
-      <header className="wrap bar"><Logo /><nav><a className="hide-m" href="/docs.html">Docs</a><span className="chip hide-m">{d ? NAMES[d.network] : 'Connecting'}</span><a className="btn small" href="/app.html">Open app</a></nav></header>
+      <header className="wrap bar"><Logo /><nav><a className="hide-m" href="/tools.html">Tools</a><a className="hide-m" href="/docs.html">Docs</a><span className="chip hide-m">{d ? NAMES[d.network] : 'Connecting'}</span><a className="btn small" href="/app.html">Open app</a></nav></header>
       <main className="wrap live" style={{ flex: 1 }}>
         <h1>The pool right now. <em>Read from the chain, not from us.</em></h1>
         {error && <div className="say bad">{error}</div>}

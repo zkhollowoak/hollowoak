@@ -5,7 +5,9 @@ import {
   makeReceipt, newGiftSecret, newPhrase, receiptMatches, receiptSigner, signReceipt, signerWords, validPhrase,
   toHex, type Gift, type Hex, type Keys, type Note, type PayRequest, type PaymentCode, type ViewKeys,
 } from '../../sdk/crypto.ts';
+import { NOTE_MAX, ProofBook, decodeFunds, fundsAsset, proveFunds, type MadeProof } from '../../sdk/funds.ts';
 import { JobBook, type Job } from '../../sdk/jobs.ts';
+import { readSealedText, unseal } from '../../sdk/seal.ts';
 import { GiftBook, emptyReason, giftKeys, takeAll, takeable, type SentGift } from '../../sdk/gifts.ts';
 import { RelayerRefused, pickTime, type JobState } from '../../sdk/relay.ts';
 import { Scanner } from '../../sdk/scan.ts';
@@ -15,6 +17,7 @@ import {
   approve, chainOf, clientOf, connect, explain, findWallets, loadDeployment, mintTest, ownRelayer, ownRpc, publicBalance, relayerInfo, sendDirect, sendRelayed,
   setOwnRelayer, setOwnRpc, testWallet, type Deployment, type Found, type RelayerInfo, type Wallet,
 } from './net.ts';
+import { SealForm, saveFile } from './seal.tsx';
 import { Footer, Logo, mount } from './shared.tsx';
 import { browserStore } from './store.ts';
 import { dropVault, hasVault, openVault, saveVault } from './vault.ts';
@@ -161,7 +164,7 @@ interface Ctx {
   setWallet: (w: Wallet) => void; refresh: () => Promise<void>;
   assetOf: (s: Symbol_) => Hex;
   request: PayRequest | null;
-  book: JobBook; gifts: GiftBook; swaps: Swapper; go: (t: Tab) => void;
+  book: JobBook; gifts: GiftBook; swaps: Swapper; proofs: ProofBook; go: (t: Tab) => void;
 }
 
 function Amount({ text, setText, sym, setSym, hint }: { text: string; setText: (t: string) => void; sym: Symbol_; setSym: (s: Symbol_) => void; hint?: string }) {
@@ -645,6 +648,7 @@ const DOING: Record<Step, string> = {
 const SLIPS = [['0.1', 10n], ['0.5', 50n], ['1', 100n], ['3', 300n]] as const;
 
 function SwapPane({ c }: { c: Ctx }) {
+  const [buying, setBuying] = useState(false);
   const [text, setText] = useState('');
   const [sym, setSym] = useState<Symbol_>('ETH');
   const [slip, setSlip] = useState(50n);
@@ -674,6 +678,8 @@ function SwapPane({ c }: { c: Ctx }) {
   return (
     <section className="pane">
       <h2>Swap in private</h2>
+      <div className="chips ways"><button type="button" aria-pressed={!buying} onClick={() => setBuying(false)}>ETH and USDG</button><button type="button" aria-pressed={buying} onClick={() => setBuying(true)}>Buy $HOLLOW</button></div>
+      {buying ? <BuyHollow c={c} /> : <>
       <p>Your money leaves the pool to an address used only once, trades on Uniswap, and comes back into your balance. Everyone can see the trade. Whose it is stays hidden.</p>
       <form onSubmit={(e) => {
         e.preventDefault();
@@ -706,22 +712,89 @@ function SwapPane({ c }: { c: Ctx }) {
         <div className="row"><button className="btn" disabled={busy || !quote || !!trouble}>Swap to {to}</button></div>
         <p className="hint">It takes about a minute. Keep this page open. If it closes, you can continue here later. The RPC you use sees your IP address next to the trade.</p>
         <Message say={say} />
-      </form>
+      </form></>}
       <Swaps c={c} />
     </section>
+  );
+}
+
+const hollow = (v: bigint) => `${Number(formatUnits(v, 18)).toLocaleString('en-US', { maximumFractionDigits: v < 10n ** 20n ? 2 : 0 })} HOLLOW`;
+/** What a swap brings, named. */
+const brings = (s: Swap, v: bigint) => (s.buy ? hollow(v) : show(v, other(s.from)));
+
+function BuyHollow({ c }: { c: Ctx }) {
+  const [text, setText] = useState('');
+  const [to, setTo] = useState('');
+  const [slip, setSlip] = useState(300n);
+  const [quote, setQuote] = useState<Awaited<ReturnType<Swapper['quoteHollow']>> | null>(null);
+  const [trouble, setTrouble] = useState('');
+  const [relayer, setRelayer] = useState<RelayerInfo | null>(null);
+  const { say, busy, run } = useAction();
+  let amount: bigint | null = null;
+  try { amount = parse(text, 'ETH'); } catch { /* still typing */ }
+  useEffect(() => {
+    setQuote(null); setTrouble('');
+    if (amount === null || busy) return;
+    let old = false;
+    const ask = () => c.swaps.quoteHollow(amount!).then((q) => { if (!old) { setQuote(q); setTrouble(''); } }, (e) => { if (!old) { setQuote(null); setTrouble(explain(e)); } });
+    const wait = setTimeout(ask, 500);
+    const again = setInterval(ask, 15_000);
+    return () => { old = true; clearTimeout(wait); clearInterval(again); };
+  }, [text, busy]);
+  useEffect(() => { relayerInfo(c.d).then(setRelayer, () => setRelayer(null)); }, [c.d, busy]);
+  const min = quote && quote.out * (10_000n - slip) / 10_000n;
+  const ready = c.scan.readyBalance(ETH);
+  return (
+    <>
+      <p>Pays with your private ETH. The $HOLLOW goes to an address you choose, because the pool can only hold ETH and USDG. Everyone sees that address buy. Nobody sees who paid.</p>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        run(async (step) => {
+          const v = parse(text, 'ETH');
+          if (!isAddress(to) || BigInt(to) === 0n) throw new Error('Enter a full address that starts with 0x.');
+          step('Checking the price');
+          const now = await c.swaps.quoteHollow(v);
+          if (!min || now.out < min) { setQuote(now); throw new Error('The price just moved. Look at the new one and try again.'); }
+          const r = await relayerInfo(c.d);
+          if (v + r.ethFee > c.scan.readyBalance(ETH)) throw new Error(`You need ${show(v + r.ethFee, 'ETH')} with the relayer fee. ${show(c.scan.readyBalance(ETH), 'ETH')} is ready to use.`);
+          const s = await c.swaps.start('ETH', v, min, to);
+          setText('');
+          return finish(c, s.i, step);
+        });
+      }}>
+        <label>Amount in ETH<input inputMode="decimal" placeholder="0" value={text} onChange={(e) => setText(e.target.value.trim())} /><small>{show(ready, 'ETH')} is ready to use.</small></label>
+        <Common sym="ETH" pick={setText} />
+        <label>Address that gets the $HOLLOW<input className="mono" spellCheck={false} placeholder="0x…" value={to} onChange={(e) => setTo(e.target.value.trim())} /><small>Use one that nobody ties to you. The ETH left from network fees goes there too, so it can pay for its first transaction.</small></label>
+        {c.wallet && to.toLowerCase() === c.wallet.address.toLowerCase() && <div className="say warn">This is the wallet you connected here. If you deposited from it, buying to it ties the two together again.</div>}
+        <label>Give up if the price gets worse by<select value={String(slip)} onChange={(e) => setSlip(BigInt(e.target.value))}>{[1, 3, 5, 10].map((p) => <option key={p} value={p * 100}>{p}%</option>)}</select></label>
+        <Summary rows={[
+          ['You get about', amount === null ? 'Enter an amount' : quote ? hollow(quote.out) : trouble ? 'No price' : 'Asking Uniswap'],
+          ['At least', min ? hollow(min) : ''],
+          ['Your trade moves the price by', quote ? `${quote.impact.toFixed(1)}%` : ''],
+          ['Relayer fee', relayer ? show(relayer.ethFee, 'ETH') : 'Unknown'],
+          ['Kept for network fees', quote ? `up to ${show(quote.reserve, 'ETH')}` : ''],
+        ]} />
+        {trouble && <div className="say bad">{trouble}</div>}
+        {quote && quote.impact > 5 && <div className="say warn">Few people trade $HOLLOW yet, so this amount pushes the price up against you. A smaller one gets a better price.</div>}
+        <div className="row"><button className="btn" disabled={busy || !quote || !!trouble || !to}>Buy $HOLLOW</button></div>
+        <p className="hint">The price of a small token can fall to nothing. It cannot be swapped back in here. Keep this page open for about a minute, or continue later.</p>
+        <Message say={say} />
+      </form>
+    </>
   );
 }
 
 async function finish(c: Ctx, i: number, step: (t: string) => void): Promise<Say> {
   try {
     const s = await c.swaps.run(i, (x) => step(DOING[x]));
+    if (s.buy && s.end === 'bought') return { kind: 'good', text: s.got ? `Done. ${hollow(BigInt(s.got))} is at ${s.buy.slice(0, 8)}…${s.buy.slice(-4)}.` : 'Done. The $HOLLOW is at your address.' };
     return { kind: 'good', text: s.got ? `Done. ${show(BigInt(s.got), s.end === 'returned' ? s.from : other(s.from))} is in your private balance.` : 'Done.' };
   } finally {
     await c.refresh();
   }
 }
 
-const ENDS = { swapped: 'Swapped', returned: 'Put back, not swapped', sent: 'Sent to an address' };
+const ENDS = { bought: 'Bought', swapped: 'Swapped', returned: 'Put back, not swapped', sent: 'Sent to an address' };
 
 function Swaps({ c }: { c: Ctx }) {
   const { say, setSay, busy, run } = useAction();
@@ -741,11 +814,11 @@ function Swaps({ c }: { c: Ctx }) {
   const row = (s: Swap) => {
     const moving = c.swaps.moving(s.i);
     return (
-      <li key={s.i}><span>{s.found ? `${show(BigInt(s.amount), s.from)}, found again` : `${show(BigInt(s.amount), s.from)} to ${s.end && s.got && s.end === 'swapped' ? show(BigInt(s.got), other(s.from)) : other(s.from)}`}<br />
+      <li key={s.i}><span>{s.found ? `${show(BigInt(s.amount), s.from)}, found again` : `${show(BigInt(s.amount), s.from)} to ${s.got && (s.end === 'swapped' || s.end === 'bought') ? brings(s, BigInt(s.got)) : s.buy ? 'HOLLOW' : other(s.from)}`}<br />
         <span className="hint">{s.end ? `${ENDS[s.end]}, ` : moving ? 'Moving, ' : 'Not finished, '}{when(s.at)}{c.d.explorer && <>, <a href={`${c.d.explorer}/address/${c.swaps.address(s.i)}`} target="_blank" rel="noreferrer noopener">one-time address</a></>}</span></span>
         {!moving && <span className="row">
           {s.end ? <button type="button" className="btn quiet small" disabled={busy} onClick={() => run(async () => { await c.swaps.forget(s.i); return null; })}>Clear</button> : <>
-            <button type="button" className="btn small" disabled={busy} onClick={() => (moved?.i === s.i || s.found ? go(s.i, () => c.swaps.reprice(s.i, 50n)) : go(s.i))}>{moved?.i === s.i ? `Take ${show(moved.out, other(s.from))}` : s.found ? `Swap to ${other(s.from)}` : 'Continue'}</button>
+            <button type="button" className="btn small" disabled={busy} onClick={() => (moved?.i === s.i || s.found ? go(s.i, () => c.swaps.reprice(s.i, s.buy ? 300n : 50n)) : go(s.i))}>{moved?.i === s.i ? `Take ${brings(s, moved.out)}` : s.found ? `Swap to ${other(s.from)}` : 'Continue'}</button>
             <button type="button" className="btn quiet small" disabled={busy} onClick={() => run(async (step) => {
               step('Checking where the money is');
               const at = await c.swaps.step(s);
@@ -783,6 +856,120 @@ function Swaps({ c }: { c: Ctx }) {
         return { kind: n ? 'warn' : 'good', text: n ? `Found ${n} with money in ${n === 1 ? 'it' : 'them'}. See the list above.` : 'No money was left outside.' };
       })}>Find a swap I started on another device</button></p>
     </div>
+  );
+}
+
+const TOOLS = { prove: 'Prove what you hold', seal: 'Seal a message', open: 'Open a sealed one' };
+
+function Tools({ c }: { c: Ctx }) {
+  const [way, setWay] = useState<keyof typeof TOOLS>('prove');
+  const Pane = { prove: ProveFunds, seal: SealFor, open: OpenSealed }[way];
+  return (
+    <section className="pane">
+      <h2>{{ prove: 'Show an amount, not your balance', seal: 'Seal it so only they can read it', open: 'Open what was sealed to you' }[way]}</h2>
+      <div className="chips ways">{Object.entries(TOOLS).map(([k, t]) => <button key={k} type="button" aria-pressed={way === k} onClick={() => setWay(k as keyof typeof TOOLS)}>{t}</button>)}</div>
+      <Pane c={c} />
+    </section>
+  );
+}
+
+const proofLink = (m: Pick<MadeProof, 'link'>) => `${location.origin}/tools.html${m.link}`;
+
+function ProveFunds({ c }: { c: Ctx }) {
+  const [text, setText] = useState('');
+  const [sym, setSym] = useState<Symbol_>('ETH');
+  const [note, setNote] = useState('');
+  const [made, setMade] = useState<MadeProof | null>(null);
+  const { say, busy, run } = useAction();
+  const end = useAction();
+  const s = useSpend(c);
+  return (
+    <>
+      <p>Makes a link that says: whoever made this holds at least this much in the pool. It does not say how much more, and it names no wallet. Nothing is sent and nothing moves.</p>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        setMade(null);
+        run(async (step) => {
+          const min = parse(text, sym);
+          step('Making the proof on this device');
+          const p = await proveFunds({ chainId: c.d.chainId, pool: c.d.pool, keys: c.keys, scan: c.scan, asset: c.assetOf(sym), min, note }, artifacts);
+          setMade(await c.proofs.add(p));
+          return { kind: 'good', text: 'Your proof is ready. Send the link to the person it is for.' };
+        });
+      }}>
+        <Amount {...{ text, setText, sym, setSym }} hint={`${show(c.scan.readyBalance(c.assetOf(sym)), sym)} is ready to use. Prove less than you hold.`} />
+        <label>Who is it for, and why<input maxLength={NOTE_MAX} value={note} onChange={(e) => setNote(e.target.value)} placeholder="For Ben, about the flat, 24 December" /><small>Part of the proof, and everyone with the link reads it. It stops others from showing your proof as theirs.</small></label>
+        <div className="row"><button className="btn" disabled={busy || !note.trim()}>Make the proof</button></div>
+        <Message say={say} />
+        {made && <><textarea readOnly aria-label="Link to the proof" value={proofLink(made)} /><div className="row"><Copy text={proofLink(made)}>Copy link</Copy></div></>}
+      </form>
+      <p className="hint block">The proof holds until these notes move. Its reader can see that moment, and which transaction it was. Press End first if you want to use the money without them following. That moves the notes to yourself in private, for one relayer fee.</p>
+      {c.proofs.list.length > 0 && (
+        <div className="stack block">
+          <h3>Proofs you made</h3>
+          <ul className="list swaps">{c.proofs.list.map((m) => {
+            const p = decodeFunds(m.link)!;
+            const over = c.proofs.over(m, c.scan);
+            return (
+              <li key={m.link}><span>At least {show(p.min, fundsAsset(p))}<br /><span className="hint">{p.note}. {when(m.at)}. {over ? 'Over, its notes have moved' : 'Holds'}</span></span>
+                <span className="row">{over ? <button type="button" className="btn quiet small" disabled={end.busy} onClick={() => end.run(async () => { await c.proofs.remove(m.link); return null; })}>Clear</button> : <>
+                  <Copy text={proofLink(m)}>Copy link</Copy>
+                  <button type="button" className="btn quiet small" disabled={end.busy} onClick={() => end.run(async (step) => {
+                    const notes = c.proofs.notes(m, c.scan);
+                    if (!notes.length) throw new Error('These notes are reserved for a payment that leaves later.');
+                    await s.spend(fundsAsset(p), {}, step, notes);
+                    return { kind: 'good', text: 'Ended. The proof no longer holds, and its reader cannot follow the money from here.' };
+                  })}>End</button>
+                </>}</span></li>
+            );
+          })}</ul>
+          <Message say={end.say} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function SealFor({ c }: { c: Ctx }) {
+  return (
+    <>
+      <p>For a password, an address or a contract. It is sealed with the same post-quantum encryption as your notes and never touches the chain. Send the result over any chat or mail.</p>
+      <SealForm sign={c.keys} />
+    </>
+  );
+}
+
+function OpenSealed({ c }: { c: Ctx }) {
+  const [text, setText] = useState('');
+  const [out, setOut] = useState<{ from: string | null; text: string | null; name: string | null } | null>(null);
+  const { say, busy, run } = useAction();
+  const open = (box: () => Promise<Uint8Array>) => {
+    setOut(null);
+    run(async () => {
+      const r = unseal(await box(), c.keys);
+      if (r.name !== null) saveFile(r.name, r.data);
+      setOut({ from: r.from, name: r.name, text: r.name === null ? new TextDecoder().decode(r.data) : null });
+      return null;
+    });
+  };
+  return (
+    <>
+      <p>Paste a message that starts with oakseal1, or pick a file that ends in .oakseal. It opens on this device.</p>
+      <form onSubmit={(e) => { e.preventDefault(); open(async () => readSealedText(text)); }}>
+        <label>Sealed message<textarea spellCheck={false} placeholder="oakseal1…" value={text} onChange={(e) => setText(e.target.value)} /></label>
+        <div className="row"><button className="btn" disabled={busy || !text.trim()}>Open it</button></div>
+        <label>Or a sealed file<input type="file" accept=".oakseal" onChange={(e) => { const f = e.target.files?.[0]; if (f) open(async () => new Uint8Array(await f.arrayBuffer())); e.target.value = ''; }} /></label>
+      </form>
+      <Message say={say} />
+      {out && (
+        <div className="stack block" aria-live="polite">
+          <h3>{out.name !== null ? 'Saved to your downloads' : 'It says'}</h3>
+          {out.text !== null ? <p className="letter">{out.text}</p> : <p className="mono">{out.name}</p>}
+          <div className={`say ${out.from ? 'good' : 'warn'}`}>{out.from ? <>Signed by <strong>{out.from}</strong>. Compare these words with the ones the sender told you.</> : 'Nobody signed this. Anyone with your payment code can have written it.'}</div>
+          {out.name !== null && <p className="hint">Only open files from people you know. Sealing hides a file, it does not make it safe.</p>}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1042,8 +1229,8 @@ function Overview({ c }: { c: Ctx }) {
   );
 }
 
-const TABS = { Overview, Deposit, Pay, Swap: SwapPane, Withdraw, Receive, Notes: Activity, Safety };
-type Tab = 'Overview' | 'Deposit' | 'Pay' | 'Swap' | 'Withdraw' | 'Receive' | 'Notes' | 'Safety';
+const TABS = { Overview, Deposit, Pay, Swap: SwapPane, Withdraw, Receive, Notes: Activity, Tools, Safety };
+type Tab = 'Overview' | 'Deposit' | 'Pay' | 'Swap' | 'Withdraw' | 'Receive' | 'Notes' | 'Tools' | 'Safety';
 
 function useScan(d: Deployment, keys: Entry, book?: JobBook, loadMore?: () => Promise<unknown>) {
   const client = useRef(clientOf(d)).current;
@@ -1088,7 +1275,9 @@ function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () 
   const gifts = useRef<GiftBook>(null as never);
   gifts.current ??= new GiftBook(browserStore, d.pool, keys);
   const swaps = useRef<Swapper>(null as never);
-  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current, () => Promise.all([gifts.current.load(), swaps.current.load()]));
+  const proofs = useRef<ProofBook>(null as never);
+  proofs.current ??= new ProofBook(browserStore, d.pool, keys);
+  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current, () => Promise.all([gifts.current.load(), swaps.current.load(), proofs.current.load()]));
   swaps.current ??= new Swapper({
     client, chain: chainOf(d), transport: http(d.rpc), pool: d.pool, token: d.token, keys, scan, store: browserStore, artifacts,
     leave: async (a, amount, to, before) => {
@@ -1115,7 +1304,7 @@ function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () 
   }, []);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [tab, setTab] = useState<Tab>(request ? 'Pay' : 'Overview');
-  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, gifts: gifts.current, swaps: swaps.current, go: setTab }).current;
+  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, gifts: gifts.current, swaps: swaps.current, proofs: proofs.current, go: setTab }).current;
   const Pane = TABS[tab];
   const count = scan.movements.filter((m) => m.amount > 0n).length;
   return (

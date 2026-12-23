@@ -61,7 +61,7 @@ mount(
       </picture>
       <div className="wrap bar">
         <Logo />
-        <nav><a className="hide-m" href="#hidden">What is hidden</a><a className="hide-m" href="/live.html">Live</a><a href="/docs.html">Docs</a><a className="btn small" href="/app.html">Open app</a></nav>
+        <nav><a className="hide-m" href="#hidden">What is hidden</a><a className="hide-m" href="/live.html">Live</a><a className="hide-m" href="/tools.html">Tools</a><a href="/docs.html">Docs</a><a className="btn small" href="/app.html">Open app</a></nav>
       </div>
       <div className="wrap text">
         <h1>Leave it in the oak. <em>Nobody sees who collects it.</em></h1>
@@ -126,10 +126,13 @@ mount(
           <div><dt>Pay ten people at once</dt><dd>Mix private codes with plain 0x addresses, with random pauses between them.</dd></div>
           <div><dt>Show one payment, not all</dt><dd>A signed receipt opens a single note to a single reader.</dd></div>
           <div><dt>Swap without showing who</dt><dd>ETH to USDG or back on Uniswap, from an address that is used once. The result lands in your private balance.</dd></div>
+          <div><dt>Prove what you hold</dt><dd>A link that says “at least 0.5 ETH” and nothing more. Anyone can <a href="/tools.html">check it</a> against the contract.</dd></div>
+          <div><dt>Buy $HOLLOW in private</dt><dd>Your private ETH pays. The tokens land at an address you pick, with no line back to you.</dd></div>
+          <div><dt>Leave a sealed letter</dt><dd>Messages and files, sealed with ML-KEM-768 to the same code people use to pay you.</dd></div>
           <div><dt>Pay someone without a balance</dt><dd>Put money in a link. They pick the address, and you can take it back until they do.</dd></div>
           <div><dt>Check it yourself</dt><dd>The <a href="/live.html">live page</a> reads the pool in your browser and lets you make a real proof.</dd></div>
           <div><dt>Leave without us</dt><dd>If the site and the relayer vanish, the command line still gets your funds out.</dd></div>
-          <div><dt>Give an agent an allowance</dt><dd>An AI agent can pay up to your daily limit and never gets the 24 words from our server.</dd></div>
+          <div><dt>Give an agent an allowance</dt><dd>An AI agent can pay up to your daily limit and never gets the 24 words from our server. Its <a href="/skill.md">skill file</a> tells it when to ask you.</dd></div>
         </dl>
         <p className="note">The picture shows a local test chain.</p>
       </div>

@@ -56,6 +56,8 @@ export interface Request {
   fee?: bigint;
   /** Private payment inside the pool. */
   pay?: { to: PaymentCode; amount: bigint };
+  /** Binds the proof to this instead of a payment. The contract can then never accept it. See funds.ts. */
+  message?: bigint;
 }
 
 const extType = getAbiItem({ abi: poolAbi, name: 'extDataHash' }).inputs[0];
@@ -107,7 +109,7 @@ export async function buildTransaction(req: Request, artifacts: Artifacts) {
     root,
     publicAmount: (deposit - withdraw - fee + FIELD) % FIELD,
     publicAsset: BigInt(ext.asset),
-    extDataHash: extDataHash(req.chainId, req.pool, ext),
+    extDataHash: req.message ?? extDataHash(req.chainId, req.pool, ext),
     nullifier: nullifiers,
     commitment: commitments,
     asset: BigInt(asset),

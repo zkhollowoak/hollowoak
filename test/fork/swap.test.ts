@@ -2,11 +2,11 @@
 process.env.HARDHAT_CONFIG = 'hardhat.fork.cjs';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { parseEther, parseUnits, toHex } from 'viem';
+import { erc20Abi, formatUnits, parseEther, parseUnits, toHex } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { Hollowoak } from '../../sdk/client.ts';
 import { newPhrase } from '../../sdk/crypto.ts';
-import { PriceMoved, type Step } from '../../sdk/swap.ts';
+import { HOLLOW, PriceMoved, type Step } from '../../sdk/swap.ts';
 import { fileStore } from '../../scripts/open.ts';
 import { artifacts, start, startRelayer, stopWorkers, type Env } from '../chain.ts';
 
@@ -104,4 +104,29 @@ test('a swap that could not come back in never starts, and money can always leav
   const to = '0x00000000000000000000000000000000000Bee77';
   await ana.swapper.sendOut(s.i, to);
   assert.ok(await env.client.getBalance({ address: to }) > parseEther('0.0195'));
+});
+
+test('private ETH buys $HOLLOW for an address that never paid for it', async () => {
+  const to = '0x00000000000000000000000000000000000beeb1';
+  const { gives, impactPercent } = await ana.quoteHollow('0.02');
+  assert.ok(Number(gives) > 0 && impactPercent < 10, `${gives}, ${impactPercent}%`);
+  const had = (await total(ana)).eth;
+  const s = await ana.buyHollow('0.02', to);
+  assert.equal(s.end, 'bought');
+  const got = await env.client.readContract({ address: HOLLOW, abi: erc20Abi, functionName: 'balanceOf', args: [to] });
+  assert.equal(got, BigInt(s.got!));
+  assert.ok(Math.abs(Number(formatUnits(got, 18)) / Number(gives) - 1) < 0.01);
+  assert.ok(await env.client.getBalance({ address: to }) > 0n, 'what was kept for fees follows');
+  assert.ok(Math.abs(had - (await total(ana)).eth - 0.020047) < 1e-9);
+
+  const v = parseEther('0.01');
+  const { out } = await ana.swapper.quoteHollow(v);
+  await assert.rejects(ana.swapper.start('ETH', v, out, env.pool), /normal address/);
+  const t = await ana.swapper.start('ETH', v, out * 2n, to);
+  await assert.rejects(ana.swapper.run(t.i), PriceMoved);
+  assert.equal((await ana.swapper.back(t.i)).end, 'returned');
+  const u = await ana.swapper.start('ETH', v, out * 2n, to);
+  await assert.rejects(ana.swapper.run(u.i), PriceMoved);
+  await ana.swapper.reprice(u.i, 300n);
+  assert.equal((await ana.swapper.run(u.i)).end, 'bought');
 });
