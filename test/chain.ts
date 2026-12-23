@@ -50,7 +50,9 @@ export async function startRelayer(env: Env, port: number) {
     let s = '';
     for await (const c of req) s += c;
     const { id, method, params } = JSON.parse(s);
-    const out = await env.provider.send(method, params ?? []).then((result: unknown) => ({ result }),
+    // Hardhat adds a tip of 1 gwei. Robinhood Chain has none and costs 0.02 gwei.
+    const real = env.chain.id === 4663 ? { eth_gasPrice: '0x1312d00', eth_maxPriorityFeePerGas: '0x0' }[method as string] : undefined;
+    const out = real ? { result: real } : await env.provider.send(method, params ?? []).then((result: unknown) => ({ result }),
       (e: any) => {
         const data = /return data: (0x[0-9a-f]+)/.exec(e.message)?.[1];
         return { error: { code: data ? 3 : /not supported/.test(e.message) ? -32601 : -32000, message: e.message, data } };
@@ -64,7 +66,7 @@ export async function startRelayer(env: Env, port: number) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const deployment = {
-    chainId: 31337, pool: env.pool, token: env.token, block: Number(env.block), relayers: [url],
+    chainId: env.chain.id, pool: env.pool, token: env.token, block: Number(env.block), relayers: [url],
     rpc: `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`,
   };
   writeFileSync(`${dir}/pool.json`, JSON.stringify(deployment));

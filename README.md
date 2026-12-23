@@ -32,6 +32,7 @@ The pool holds at most 1 ETH and 2,500 USDG. Deposits close on 21 June 2027.
 |---|---|
 | **Pay** | One person, or up to ten at once. Mix private codes and public 0x addresses |
 | **Pay later** | The relayer sends it at a random time, up to seven days ahead. You can close the app, and cancel until it leaves |
+| **Swap** | ETH to USDG and back, on Uniswap, from an address used once. The trade is public, whose it is stays hidden |
 | **Pay without a code** | Put money in a link. The other side picks the address, and you can take it back until then |
 | **Get paid** | Reusable payment codes with six check words, and payment links |
 | **Prove it** | Receipts signed with ML-DSA-65, CSV statements, viewing keys |

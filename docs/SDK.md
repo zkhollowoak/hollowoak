@@ -11,6 +11,8 @@ npm run oak -- balance
 npm run oak -- deposit 100 USDG
 npm run oak -- pay oak1… 25 USDG --in 6h
 npm run oak -- withdraw 0x… 50 USDG
+npm run oak -- swap 0.05 ETH
+npm run oak -- swaps
 npm run oak -- gift 20 USDG "for lunch"
 npm run oak -- gifts
 npm run oak -- collect "https://hollowoak.xyz/app.html#gift=…" 0x…
@@ -52,13 +54,15 @@ await oak.waiting();
 | `deposit(amount, asset)` | From `walletKey` |
 | `pay(code, amount, asset, { delay, self })` | To another Hollowoak user |
 | `withdraw(address, amount, asset, { delay, self })` | To any 0x address |
+| `quote(amount, from)`, `swap(amount, from, slippage)` | ETH to USDG or back, on Uniswap. `slippage` in percent, 0.5 by default |
+| `swapper` | The same step by step: `list`, `run(i)`, `back(i)`, `reprice(i, 50n)`, `sendOut(i, address)`, `search()` |
 | `gift(amount, asset, memo, { self })` | Puts money in a link. Returns the part from `#` on |
 | `gifts()` | Links you made: `waiting`, `taken` or `missing` |
 | `collect(link, address, { self })` | Takes the money in a link, into this balance or to a 0x address |
 | `merge(asset, { self })` | Joins the two largest notes |
 | `waiting()`, `cancel(ticket, force)` | Payments that have not left. `force` frees the notes when the relayer is gone |
 
-Pass a `store` if you use `delay` or `gift`. Without one, the list of waiting payments and links is lost when the program ends. `maxFee` sets the highest relayer fee you accept, 1 USDG and 0.0005 ETH by default.
+Pass a `store` if you use `delay`, `gift` or `swap`. Without one, the list of waiting payments and links is lost when the program ends. `maxFee` sets the highest relayer fee you accept, 1 USDG and 0.0005 ETH by default.
 
 More in [`examples/`](../examples).
 

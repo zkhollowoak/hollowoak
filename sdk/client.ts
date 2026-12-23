@@ -9,6 +9,7 @@ import { GiftBook, giftKeys, takeAll, type GiftState, type SentGift } from './gi
 import { JobBook, type Job } from './jobs.ts';
 import { RelayerRefused, findRelayer, pickTime, sendRelayed, type JobState, type RelayerInfo } from './relay.ts';
 import { Scanner, type Store } from './scan.ts';
+import { Swapper, type Swap, type Step } from './swap.ts';
 import { buildTransaction, chooseNotes, type Artifacts, type Request } from './transact.ts';
 
 export type Asset = 'ETH' | 'USDG';
@@ -44,6 +45,8 @@ export class Hollowoak {
   readonly scan: Scanner;
   private readonly book: JobBook;
   private readonly giftBook: GiftBook;
+  /** Private swaps, step by step. `swap` does it all in one call. */
+  readonly swapper: Swapper;
   private readonly chain;
   private loaded = false;
   private queue: Promise<unknown> = Promise.resolve();
@@ -60,6 +63,10 @@ export class Hollowoak {
     this.scan = new Scanner(this.client, o.deployment.pool, BigInt(o.deployment.block), this.keys, store);
     this.book = new JobBook(store, o.deployment.pool, this.keys);
     this.giftBook = new GiftBook(store, o.deployment.pool, this.keys);
+    this.swapper = new Swapper({
+      client: this.client, chain: this.chain, transport: http(rpc), pool: o.deployment.pool, token: o.deployment.token, keys: this.keys, scan: this.scan, store, artifacts: o.artifacts,
+      leave: (a, amount, to, before) => this.spend(a, { withdraw: amount, recipient: to }, to, {}, (tx) => before(tx.proof.nullifiers.map(String))),
+    });
   }
 
   /** Give this to people who want to pay you. */
@@ -78,7 +85,7 @@ export class Hollowoak {
 
   async sync(): Promise<void> {
     await this.scan.sync();
-    if (!this.loaded) { await this.book.load(this.scan); await this.giftBook.load(); this.loaded = true; }
+    if (!this.loaded) { await this.book.load(this.scan); await this.giftBook.load(); await this.swapper.load(); this.loaded = true; }
     if (!(await this.scan.verified())) throw new Error('The chain does not confirm what the RPC returned. Try again or use another RPC.');
     for (const j of this.book.list) if (this.book.isOver(j, this.scan)) await this.book.remove(j.ticket, this.scan);
   }
@@ -201,6 +208,23 @@ export class Hollowoak {
       await this.sync();
       return got.map((x) => { const a: Asset = BigInt(x.asset) === 0n ? 'ETH' : 'USDG'; return { asset: a, amount: this.format(x.amount, a), hash: x.hash }; });
     });
+  }
+
+  /** What a swap would bring now, after network and exchange fees. The relayer's fee comes on top of `amount`. */
+  async quote(amount: string, from: Asset): Promise<{ gives: string; asset: Asset }> {
+    const to: Asset = from === 'ETH' ? 'USDG' : 'ETH';
+    return { gives: this.format((await this.swapper.quote(from, this.parse(amount, from))).out, to), asset: to };
+  }
+
+  /** ETH to USDG or back, on Uniswap from an address used once. `slippage` in percent, 0.5 by default. */
+  async swap(amount: string, from: Asset, slippage = 0.5, say?: (step: Step) => void): Promise<Swap> {
+    const v = this.parse(amount, from);
+    if (!(slippage > 0 && slippage <= 5)) throw new Error('Slippage must be above 0 and at most 5 percent.');
+    await this.sync();
+    if (v > this.scan.readyBalance(this.assetOf(from))) throw new Error('That is more than your ready balance.');
+    const { out } = await this.swapper.quote(from, v);
+    const s = await this.swapper.start(from, v, out * BigInt(10_000 - Math.round(slippage * 100)) / 10_000n);
+    return this.swapper.run(s.i, say);
   }
 
   private spend(a: Asset, what: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, to: string, how: SendOptions, before?: (tx: Awaited<ReturnType<typeof buildTransaction>>) => Promise<void>): Promise<{ hash?: Hex; at?: number; fee: string }> {

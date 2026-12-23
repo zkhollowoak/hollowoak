@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { formatUnits, isAddress, parseUnits, type PublicClient } from 'viem';
+import { formatUnits, http, isAddress, parseUnits, type PublicClient } from 'viem';
 import {
   ETH, codeWords, commitment, decodeCode, decodeGift, decodeRequest, decodeViewKey, encodeCode, encodeGift, encodeRequest, encodeViewKey, fromHex, keysFromPhrase,
   makeReceipt, newGiftSecret, newPhrase, receiptMatches, receiptSigner, signReceipt, signerWords, validPhrase,
@@ -9,9 +9,10 @@ import { JobBook, type Job } from '../../sdk/jobs.ts';
 import { GiftBook, emptyReason, giftKeys, takeAll, takeable, type SentGift } from '../../sdk/gifts.ts';
 import { RelayerRefused, pickTime, type JobState } from '../../sdk/relay.ts';
 import { Scanner } from '../../sdk/scan.ts';
+import { PriceMoved, Swapper, canSwap, other, type Quote, type Step, type Swap } from '../../sdk/swap.ts';
 import { buildTransaction, chooseNotes, type OwnedNote, type Request } from '../../sdk/transact.ts';
 import {
-  approve, clientOf, connect, explain, findWallets, loadDeployment, mintTest, ownRelayer, ownRpc, publicBalance, relayerInfo, sendDirect, sendRelayed,
+  approve, chainOf, clientOf, connect, explain, findWallets, loadDeployment, mintTest, ownRelayer, ownRpc, publicBalance, relayerInfo, sendDirect, sendRelayed,
   setOwnRelayer, setOwnRpc, testWallet, type Deployment, type Found, type RelayerInfo, type Wallet,
 } from './net.ts';
 import { Footer, Logo, mount } from './shared.tsx';
@@ -160,7 +161,7 @@ interface Ctx {
   setWallet: (w: Wallet) => void; refresh: () => Promise<void>;
   assetOf: (s: Symbol_) => Hex;
   request: PayRequest | null;
-  book: JobBook; gifts: GiftBook; go: (t: Tab) => void;
+  book: JobBook; gifts: GiftBook; swaps: Swapper; go: (t: Tab) => void;
 }
 
 function Amount({ text, setText, sym, setSym, hint }: { text: string; setText: (t: string) => void; sym: Symbol_; setSym: (s: Symbol_) => void; hint?: string }) {
@@ -637,6 +638,154 @@ function Withdraw({ c }: { c: Ctx }) {
   );
 }
 
+const DOING: Record<Step, string> = {
+  gas: 'Sending ETH for network fees to the one-time address', leave: 'Taking the money out through the relayer', arriving: 'Waiting for the chain',
+  trade: 'Trading on Uniswap', enter: 'Putting the result into your private balance', over: 'Done',
+};
+const SLIPS = [['0.1', 10n], ['0.5', 50n], ['1', 100n], ['3', 300n]] as const;
+
+function SwapPane({ c }: { c: Ctx }) {
+  const [text, setText] = useState('');
+  const [sym, setSym] = useState<Symbol_>('ETH');
+  const [slip, setSlip] = useState(50n);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [trouble, setTrouble] = useState('');
+  const [relayer, setRelayer] = useState<RelayerInfo | null>(null);
+  const { say, busy, run } = useAction();
+  const to = other(sym);
+  const here = canSwap(c.d.chainId);
+  let amount: bigint | null = null;
+  try { amount = parse(text, sym); } catch { /* still typing */ }
+  useEffect(() => {
+    setQuote(null); setTrouble('');
+    if (amount === null || !here || busy) return;
+    let old = false;
+    const ask = () => c.swaps.quote(sym, amount!).then((q) => { if (!old) { setQuote(q); setTrouble(''); } }, (e) => { if (!old) { setQuote(null); setTrouble(explain(e)); } });
+    const wait = setTimeout(ask, 500);
+    const again = setInterval(ask, 15_000);
+    return () => { old = true; clearTimeout(wait); clearInterval(again); };
+  }, [text, sym, busy]);
+  useEffect(() => { relayerInfo(c.d).then(setRelayer, () => setRelayer(null)); }, [c.d, busy]);
+
+  const deposits = c.scan.movements.filter((m) => m.amount > 0n).length;
+  const ready = c.scan.readyBalance(c.assetOf(sym));
+  const min = quote && quote.out * (10_000n - slip) / 10_000n;
+  if (!here) return <section className="pane"><h2>Swap in private</h2><p>There is no exchange on this network. Swaps work on Robinhood Chain mainnet.</p></section>;
+  return (
+    <section className="pane">
+      <h2>Swap in private</h2>
+      <p>Your money leaves the pool to an address used only once, trades on Uniswap, and comes back into your balance. Everyone can see the trade. Whose it is stays hidden.</p>
+      <form onSubmit={(e) => {
+        e.preventDefault();
+        run(async (step) => {
+          const v = parse(text, sym);
+          step('Checking the price');
+          const now = await c.swaps.quote(sym, v);
+          if (!min || now.out < min) { setQuote(now); throw new Error('The price just moved. Look at the new one and try again.'); }
+          const r = await relayerInfo(c.d);
+          const fee = sym === 'ETH' ? r.ethFee : r.tokenFee;
+          if (v + fee > c.scan.readyBalance(c.assetOf(sym))) throw new Error(`You need ${show(v + fee, sym)} with the relayer fee. ${show(ready, sym)} is ready to use.`);
+          if (sym === 'USDG' && now.reserve + r.ethFee > c.scan.readyBalance(ETH)) throw new Error(`Swapping USDG also needs ${show(now.reserve + r.ethFee, 'ETH')} in your private balance, for network fees. Deposit a little ETH first.`);
+          const s = await c.swaps.start(sym, v, min);
+          setText('');
+          return finish(c, s.i, step);
+        });
+      }}>
+        <Amount {...{ text, setText, sym, setSym }} hint={`${show(ready, sym)} is ready to use.`} />
+        <Common sym={sym} pick={setText} />
+        <label>Give up if the price gets worse by<select value={String(slip)} onChange={(e) => setSlip(BigInt(e.target.value))}>{SLIPS.map(([t, v]) => <option key={t} value={String(v)}>{t}%</option>)}</select></label>
+        <Summary rows={[
+          ['You get about', amount === null ? 'Enter an amount' : quote ? show(quote.out, to) : trouble ? 'No price' : 'Asking Uniswap'],
+          ['At least', min ? show(min, to) : ''],
+          ['Uniswap pool fee, included', quote ? `${quote.fee / 10_000}%` : ''],
+          ['Relayer fee', !relayer ? 'Unknown' : sym === 'ETH' ? show(relayer.ethFee, 'ETH') : `${show(relayer.tokenFee, 'USDG')} and ${show(relayer.ethFee, 'ETH')}`],
+          ['Kept for network fees', quote ? `up to ${show(quote.reserve, 'ETH')}` : ''],
+        ]} />
+        {trouble && <div className="say bad">{trouble}</div>}
+        {deposits < 10 && <div className="say warn">Only {deposits} deposit{deposits === 1 ? ' has' : 's have'} ever entered this pool. If you swap soon after your own deposit, people can guess it is you.</div>}
+        <div className="row"><button className="btn" disabled={busy || !quote || !!trouble}>Swap to {to}</button></div>
+        <p className="hint">It takes about a minute. Keep this page open. If it closes, you can continue here later. The RPC you use sees your IP address next to the trade.</p>
+        <Message say={say} />
+      </form>
+      <Swaps c={c} />
+    </section>
+  );
+}
+
+async function finish(c: Ctx, i: number, step: (t: string) => void): Promise<Say> {
+  try {
+    const s = await c.swaps.run(i, (x) => step(DOING[x]));
+    return { kind: 'good', text: s.got ? `Done. ${show(BigInt(s.got), s.end === 'returned' ? s.from : other(s.from))} is in your private balance.` : 'Done.' };
+  } finally {
+    await c.refresh();
+  }
+}
+
+const ENDS = { swapped: 'Swapped', returned: 'Put back, not swapped', sent: 'Sent to an address' };
+
+function Swaps({ c }: { c: Ctx }) {
+  const { say, setSay, busy, run } = useAction();
+  const [moved, setMoved] = useState<{ i: number; out: bigint } | null>(null);
+  const [out, setOut] = useState<number | null>(null);
+  const [address, setAddress] = useState('');
+  const go = (i: number, before?: () => Promise<unknown>) => run(async (step) => {
+    setMoved(null);
+    try {
+      await before?.();
+      return await finish(c, i, step);
+    } catch (e) {
+      if (e instanceof PriceMoved) setMoved({ i, out: e.out });
+      throw e;
+    }
+  });
+  const row = (s: Swap) => {
+    const moving = c.swaps.moving(s.i);
+    return (
+      <li key={s.i}><span>{s.found ? `${show(BigInt(s.amount), s.from)}, found again` : `${show(BigInt(s.amount), s.from)} to ${s.end && s.got && s.end === 'swapped' ? show(BigInt(s.got), other(s.from)) : other(s.from)}`}<br />
+        <span className="hint">{s.end ? `${ENDS[s.end]}, ` : moving ? 'Moving, ' : 'Not finished, '}{when(s.at)}{c.d.explorer && <>, <a href={`${c.d.explorer}/address/${c.swaps.address(s.i)}`} target="_blank" rel="noreferrer noopener">one-time address</a></>}</span></span>
+        {!moving && <span className="row">
+          {s.end ? <button type="button" className="btn quiet small" disabled={busy} onClick={() => run(async () => { await c.swaps.forget(s.i); return null; })}>Clear</button> : <>
+            <button type="button" className="btn small" disabled={busy} onClick={() => (moved?.i === s.i || s.found ? go(s.i, () => c.swaps.reprice(s.i, 50n)) : go(s.i))}>{moved?.i === s.i ? `Take ${show(moved.out, other(s.from))}` : s.found ? `Swap to ${other(s.from)}` : 'Continue'}</button>
+            <button type="button" className="btn quiet small" disabled={busy} onClick={() => run(async (step) => {
+              step('Checking where the money is');
+              const at = await c.swaps.step(s);
+              // Nothing has left the pool yet, so there is nothing to put back.
+              if (at === 'gas' || at === 'leave') { await c.swaps.forget(s.i); return { kind: 'good', text: 'Stopped. The money never left your balance.' }; }
+              step('Putting it back');
+              const r = await c.swaps.back(s.i);
+              await c.refresh();
+              return { kind: 'good', text: `${show(BigInt(r.got!), r.from)} is back in your balance, not swapped.` };
+            })}>Put it back</button>
+            <button type="button" className="link" disabled={busy} onClick={() => { setSay(null); setOut(out === s.i ? null : s.i); }}>Send out</button>
+          </>}
+        </span>}</li>
+    );
+  };
+  return (
+    <div className="stack block">
+      {c.swaps.list.length > 0 && <><h3>Your swaps</h3><ul className="list swaps">{c.swaps.list.map(row)}</ul></>}
+      {out !== null && c.swaps.open.some((s) => s.i === out) && (
+        <form onSubmit={(e) => { e.preventDefault(); run(async (step) => {
+          if (!isAddress(address) || BigInt(address) === 0n) throw new Error('Enter a full address that starts with 0x.');
+          step('Sending');
+          await c.swaps.sendOut(out, address);
+          setOut(null); setAddress('');
+          return { kind: 'good', text: 'Everything at the one-time address was sent.' };
+        }); }}>
+          <label>Send the money to this address instead<input className="mono" spellCheck={false} placeholder="0x…" value={address} onChange={(e) => setAddress(e.target.value.trim())} /><small>For when the pool takes no more deposits. The address and the amount are public.</small></label>
+          <div className="row"><button className="btn quiet" disabled={busy || !address}>Send everything there</button></div>
+        </form>
+      )}
+      <Message say={say} />
+      <p><button type="button" className="link" disabled={busy} onClick={() => run(async (step) => {
+        step('Looking at your one-time addresses');
+        const n = await c.swaps.search();
+        return { kind: n ? 'warn' : 'good', text: n ? `Found ${n} with money in ${n === 1 ? 'it' : 'them'}. See the list above.` : 'No money was left outside.' };
+      })}>Find a swap I started on another device</button></p>
+    </div>
+  );
+}
+
 function Receive({ c }: { c: Ctx }) {
   const code = encodeCode(c.keys);
   const [text, setText] = useState('');
@@ -869,6 +1018,7 @@ function Overview({ c }: { c: Ctx }) {
           <li><div><strong>Pay or withdraw</strong><p>The relayer sends it, so your wallet does not appear.</p></div></li>
         </ol>
       )}
+      {c.swaps.open.some((s) => !c.swaps.moving(s.i)) && <div className="say warn">A swap is not finished, and its money may be outside the pool. <button className="link" onClick={() => c.go('Swap')}>Look at it</button></div>}
       <Waiting c={c} />
       {last.length > 0 && (
         <div className="stack block">
@@ -892,10 +1042,10 @@ function Overview({ c }: { c: Ctx }) {
   );
 }
 
-const TABS = { Overview, Deposit, Pay, Withdraw, Receive, Notes: Activity, Safety };
-type Tab = 'Overview' | 'Deposit' | 'Pay' | 'Withdraw' | 'Receive' | 'Notes' | 'Safety';
+const TABS = { Overview, Deposit, Pay, Swap: SwapPane, Withdraw, Receive, Notes: Activity, Safety };
+type Tab = 'Overview' | 'Deposit' | 'Pay' | 'Swap' | 'Withdraw' | 'Receive' | 'Notes' | 'Safety';
 
-function useScan(d: Deployment, keys: Entry, book?: JobBook, gifts?: GiftBook) {
+function useScan(d: Deployment, keys: Entry, book?: JobBook, loadMore?: () => Promise<unknown>) {
   const client = useRef(clientOf(d)).current;
   const scan = useRef<Scanner>(null as never);
   scan.current ??= new Scanner(client, d.pool, BigInt(d.block), keys, browserStore);
@@ -908,7 +1058,7 @@ function useScan(d: Deployment, keys: Entry, book?: JobBook, gifts?: GiftBook) {
     try {
       await s.sync();
       if (book) {
-        if (first.current) { await book.load(s); await gifts?.load(); }
+        if (first.current) { await book.load(s); await loadMore?.(); }
         for (const j of book.list) if (book.isOver(j, s)) await book.remove(j.ticket, s);
       }
       const fresh = s.history.slice(had).filter((n) => !madeHere.has(s.tree.leaves[n.index]));
@@ -937,10 +1087,35 @@ function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () 
   book.current ??= new JobBook(browserStore, d.pool, keys);
   const gifts = useRef<GiftBook>(null as never);
   gifts.current ??= new GiftBook(browserStore, d.pool, keys);
-  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current, gifts.current);
+  const swaps = useRef<Swapper>(null as never);
+  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current, () => Promise.all([gifts.current.load(), swaps.current.load()]));
+  swaps.current ??= new Swapper({
+    client, chain: chainOf(d), transport: http(d.rpc), pool: d.pool, token: d.token, keys, scan, store: browserStore, artifacts,
+    leave: async (a, amount, to, before) => {
+      await scan.sync();
+      if (!(await scan.verified())) throw new Error('The chain does not confirm what this app read. Wait a moment and try again.');
+      const asset = a === 'ETH' ? ETH : (d.token.toLowerCase() as Hex);
+      const relayer = await relayerInfo(d);
+      const fee = a === 'ETH' ? relayer.ethFee : relayer.tokenFee;
+      if (fee > (a === 'ETH' ? 500_000_000_000_000n : 1_000_000n)) throw new Error(`The relayer asks for ${show(fee, a)}. That is too much. Try again later.`);
+      if (amount + fee > scan.readyBalance(asset)) throw new Error(`You need ${show(amount + fee, a)} with the fee. ${show(scan.readyBalance(asset), a)} is ready to use.`);
+      const inputs = chooseNotes(scan.ready.filter((n) => BigInt(n.asset) === BigInt(asset)), amount + fee);
+      if (!inputs) throw new Error(`This needs more than two of your ${a} notes. Merge notes under Notes, then press Continue.`);
+      const tx = await buildTransaction({ chainId: d.chainId, pool: d.pool, keys, tree: scan.tree, asset, inputs, withdraw: amount, recipient: to, fee, relayer: relayer.address }, artifacts);
+      tx.proof.commitments.forEach((x) => madeHere.add(x));
+      await before(tx.proof.nullifiers.map(String));
+      await sendRelayed(relayer, tx);
+      await scan.sync();
+    },
+  });
+  useEffect(() => {
+    const stay = (e: BeforeUnloadEvent) => { if (swaps.current.open.some((s) => swaps.current.moving(s.i))) e.preventDefault(); };
+    window.addEventListener('beforeunload', stay);
+    return () => window.removeEventListener('beforeunload', stay);
+  }, []);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [tab, setTab] = useState<Tab>(request ? 'Pay' : 'Overview');
-  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, gifts: gifts.current, go: setTab }).current;
+  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, gifts: gifts.current, swaps: swaps.current, go: setTab }).current;
   const Pane = TABS[tab];
   const count = scan.movements.filter((m) => m.amount > 0n).length;
   return (

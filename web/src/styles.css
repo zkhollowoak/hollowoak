@@ -115,7 +115,7 @@ footer p { max-width: 44em; }
 .bal span { color: var(--soft); font-size: 15px; }
 .bal strong { display: block; font: 500 2.7rem/1.1 var(--serif); letter-spacing: -.02em; overflow-wrap: anywhere; font-variant-numeric: lining-nums; }
 .side p { color: var(--soft); font-size: 15px; margin-top: 18px; }
-.tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--line); margin-bottom: 36px; overflow-x: auto; }
+.tabs { display: flex; gap: 4px 18px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 36px; }
 .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 0 12px; font: 500 16.500px var(--sans); color: var(--soft); cursor: pointer; white-space: nowrap; }
 .tabs button[aria-selected='true'] { color: var(--ink); border-color: var(--ember); }
 .pane { max-width: 620px; }
@@ -219,3 +219,7 @@ h1, h2, h3 { font-variant-numeric: lining-nums; }
 .token button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid currentColor; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
 .hero .token { margin-top: 26px; font-size: 14.500px; }
 footer .token { flex-basis: 100%; }
+
+/* swaps */
+.swaps li { flex-wrap: wrap; }
+.sum dd:empty::before { content: '\2013'; }

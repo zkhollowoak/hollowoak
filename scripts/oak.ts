@@ -12,6 +12,8 @@ const help = `npm run oak -- <command>
   deposit  <amount> <ETH|USDG>    needs OAK_WALLET_KEY
   pay      <oak1 code> <amount> <ETH|USDG>
   withdraw <0x address> <amount> <ETH|USDG>
+  swap     <amount> <ETH|USDG>    trade it for the other one, on Uniswap, from an address used once
+  swaps    [number] [back]        swaps you made. With a number: finish it, or put the money back
   gift     <amount> <ETH|USDG> [note]   put money in a link
   gifts                           links you made, and whether they were taken
   collect  <link> [0x address]    take the money in a link, yours or somebody else's
@@ -50,6 +52,25 @@ const commands: Record<string, () => Promise<void> | void> = {
   deposit: async () => console.log(`Deposited: ${await openFromEnv().deposit(arg(0, 'amount'), asset(args[1]))}`),
   pay: async () => told(await openFromEnv().pay(arg(0, 'payment code'), arg(1, 'amount'), asset(args[2]), { delay: delay(), self: values.self })),
   withdraw: async () => told(await openFromEnv().withdraw(arg(0, 'address'), arg(1, 'amount'), asset(args[2]), { delay: delay(), self: values.self })),
+  swap: async () => {
+    const oak = openFromEnv();
+    const a = asset(args[1]);
+    const q = await oak.quote(arg(0, 'amount'), a);
+    console.log(`About ${q.gives} ${q.asset}, at least 99.5% of that.`);
+    const s = await oak.swap(args[0], a, 0.5, (x) => console.log(`  ${x}`));
+    console.log(`Got ${oak.format(BigInt(s.got ?? 0), q.asset)} ${q.asset}.`);
+  },
+  swaps: async () => {
+    const oak = openFromEnv();
+    await oak.sync();
+    if (args[0]) {
+      const s = args[1] === 'back' ? await oak.swapper.back(Number(args[0])) : await oak.swapper.run(Number(args[0]), (x) => console.log(`  ${x}`));
+      return console.log(s.end);
+    }
+    await oak.swapper.search();
+    if (!oak.swapper.list.length) console.log('No swaps, and no money left outside.');
+    for (const s of oak.swapper.list) console.log(`${s.i}: ${oak.format(BigInt(s.amount), s.from)} ${s.from}, ${new Date(s.at * 1000).toLocaleString()}, ${s.end ?? 'not finished'}, one-time address ${oak.swapper.address(s.i)}`);
+  },
   gift: async () => {
     const r = await openFromEnv().gift(arg(0, 'amount'), asset(args[1]), args[2], { self: values.self });
     console.log(`${APP}${r.link}\n\nWhoever opens this link first takes the money. Send it like cash. Fee ${r.fee}.`);

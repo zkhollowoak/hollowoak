@@ -125,6 +125,7 @@ mount(
         <dl>
           <div><dt>Pay ten people at once</dt><dd>Mix private codes with plain 0x addresses, with random pauses between them.</dd></div>
           <div><dt>Show one payment, not all</dt><dd>A signed receipt opens a single note to a single reader.</dd></div>
+          <div><dt>Swap without showing who</dt><dd>ETH to USDG or back on Uniswap, from an address that is used once. The result lands in your private balance.</dd></div>
           <div><dt>Pay someone without a balance</dt><dd>Put money in a link. They pick the address, and you can take it back until they do.</dd></div>
           <div><dt>Check it yourself</dt><dd>The <a href="/live.html">live page</a> reads the pool in your browser and lets you make a real proof.</dd></div>
           <div><dt>Leave without us</dt><dd>If the site and the relayer vanish, the command line still gets your funds out.</dd></div>
