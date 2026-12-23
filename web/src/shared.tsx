@@ -15,7 +15,7 @@ export const Footer = () => (
   <footer>
     <div className="wrap">
       <p>Hollowoak is an independent, unaudited project. It is not made, backed or reviewed by Robinhood. Only use what you can afford to lose.</p>
-      <nav style={{ display: 'flex', gap: 24 }}><a href="/live.html">Live</a><a href="/docs.html">Docs</a><a href="https://github.com/zkhollowoak/hollowoak">GitHub</a></nav>
+      <nav style={{ display: 'flex', gap: 24 }}><a href="/live.html">Live</a><a href="/docs.html">Docs</a><a href="https://github.com/zkhollowoak/hollowoak">GitHub</a><a href="https://x.com/zkHollowOAK">X</a></nav>
     </div>
   </footer>
 );

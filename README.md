@@ -6,7 +6,7 @@ Private payments in ETH and USDG on Robinhood Chain. Deposit, pay people inside 
 
 > **Live on Robinhood Chain mainnet since 2026-12-23, and not audited.** A flaw can lose everything in the pool, and nobody can pause it or return funds. The proving key has a single contributor, the project itself. Only use what you can afford to lose. Independent project, not affiliated with Robinhood.
 
-App: [hollowoak.xyz](https://hollowoak.xyz)
+App: [hollowoak.xyz](https://hollowoak.xyz) · X: [@zkHollowOAK](https://x.com/zkHollowOAK)
 
 | Contract | Address |
 |---|---|
