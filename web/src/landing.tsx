@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { commitment, keysFromPhrase, newPhrase, openNote, randomField, sealNote, toHex } from '../../sdk/crypto.ts';
-import { Footer, Logo, mount } from './shared.tsx';
+import { Footer, Logo, Token, mount } from './shared.tsx';
 
 const you = keysFromPhrase(newPhrase());
 const stranger = keysFromPhrase(newPhrase());
@@ -67,6 +67,7 @@ mount(
         <h1>Leave it in the oak. <em>Nobody sees who collects it.</em></h1>
         <p>Hollowoak is a shared hiding place for ETH and USDG on Robinhood Chain. Put funds in, pay people inside, take them out elsewhere. Notes are sealed to stay closed even if quantum computers arrive.</p>
         <div className="row"><a className="btn" href="/app.html">Open the app</a><a className="btn quiet" href="#quantum">See what quantum breaks</a></div>
+        <Token />
       </div>
     </div>
 

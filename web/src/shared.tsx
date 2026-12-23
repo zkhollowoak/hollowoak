@@ -1,5 +1,5 @@
 import './styles.css';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 export const Logo = () => (
@@ -11,11 +11,29 @@ export const Logo = () => (
   </a>
 );
 
+const TOKEN = '0xee3a7a579a06af195322ecc769d6acdb27e684c8';
+
+/** The project's token. The pool holds ETH and USDG only and never touches it. */
+export function Token() {
+  const [said, setSaid] = useState('');
+  return (
+    <p className="token">
+      <strong>$HOLLOW</strong>
+      <a href={`https://robinhoodchain.blockscout.com/token/${TOKEN}`} target="_blank" rel="noreferrer noopener">{TOKEN}</a>
+      <button type="button" aria-label="Copy the $HOLLOW contract address" onClick={async () => {
+        await navigator.clipboard.writeText(TOKEN).then(() => setSaid('Copied'), () => setSaid('Copy blocked'));
+        setTimeout(() => setSaid(''), 1800);
+      }}><span aria-live="polite">{said || 'Copy'}</span></button>
+    </p>
+  );
+}
+
 export const Footer = () => (
   <footer>
     <div className="wrap">
       <p>Hollowoak is an independent, unaudited project. It is not made, backed or reviewed by Robinhood. Only use what you can afford to lose.</p>
       <nav style={{ display: 'flex', gap: 24 }}><a href="/live.html">Live</a><a href="/docs.html">Docs</a><a href="https://github.com/zkhollowoak/hollowoak">GitHub</a><a href="https://x.com/zkHollowOAK">X</a></nav>
+      <Token />
     </div>
   </footer>
 );

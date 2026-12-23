@@ -212,3 +212,10 @@ h1, h2, h3 { font-variant-numeric: lining-nums; }
 .live ul:not(.list) { margin: 0; padding-left: 1.2em; } .live ul:not(.list) li { margin-bottom: 9px; }
 .sum.wide { gap: 12px 24px; font-size: 17px; }
 @media (max-width: 860px) { .live { padding: 36px 0 70px; } .live section { margin-top: 46px; } }
+
+/* token address */
+.token { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 14.500px; max-width: none; }
+.token a { font: 400 13px/1.5 var(--mono); overflow-wrap: anywhere; color: inherit; }
+.token button { font: inherit; font-size: 13px; padding: 3px 10px; border: 1px solid currentColor; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+.hero .token { margin-top: 26px; font-size: 14.500px; }
+footer .token { flex-basis: 100%; }

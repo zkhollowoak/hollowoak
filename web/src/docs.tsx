@@ -61,6 +61,7 @@ mount(
         <h2 id="limits">Limits and risks</h2>
         <ul>
           <li>The proving key comes from a setup. It is safe if one contributor was honest. The file <code>keys/transcript.json</code> in the repository lists who took part. If only the project itself is listed, you trust the project not to have kept the secret.</li>
+          <li>$HOLLOW is the project's token. The pool holds ETH and USDG only, and you do not need $HOLLOW to use it. Never send $HOLLOW to the pool contract: nobody could get it back.</li>
           <li>No outside audit has been done.</li>
           <li>The issuer of USDG can freeze addresses, including this contract.</li>
           <li>Robinhood Chain can filter transactions, including ones forced in from Ethereum. The operator could block this contract.</li>

@@ -13,9 +13,12 @@ App: [hollowoak.xyz](https://hollowoak.xyz) · X: [@zkHollowOAK](https://x.com/z
 | Pool | [`0x0c4f6cd047593c3ceda44c7d3853cdd5f3dc68f0`](https://robinhoodchain.blockscout.com/address/0x0c4f6cd047593c3ceda44c7d3853cdd5f3dc68f0) |
 | Groth16 verifier | [`0x06c10799f0d5e556bef968c55aef6db7e47fc78b`](https://robinhoodchain.blockscout.com/address/0x06c10799f0d5e556bef968c55aef6db7e47fc78b) |
 | Poseidon library | [`0x2956d12dace3dab638bb3c9ec7c72a99b4c844b9`](https://robinhoodchain.blockscout.com/address/0x2956d12dace3dab638bb3c9ec7c72a99b4c844b9) |
+| $HOLLOW token | [`0xee3a7a579a06af195322ecc769d6acdb27e684c8`](https://robinhoodchain.blockscout.com/token/0xee3a7a579a06af195322ecc769d6acdb27e684c8) |
 | USDG, by its issuer | [`0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`](https://robinhoodchain.blockscout.com/address/0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168) |
 
-The source of all three project contracts is verified on [Sourcify](https://sourcify.dev). Repeat it with `node scripts/verify-source.mjs`.
+$HOLLOW is the project's token. The pool holds ETH and USDG only, and you do not need $HOLLOW to use it. Never send it to the pool contract: nobody could get it back.
+
+The source of the pool, the verifier and the library is verified on [Sourcify](https://sourcify.dev). Repeat it with `node scripts/verify-source.mjs`.
 
 The pool holds at most 1 ETH and 2,500 USDG. Deposits close on 21 June 2027.
 
