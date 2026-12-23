@@ -1,6 +1,6 @@
 import { Footer, Logo, mount } from './shared.tsx';
 
-const nav = [['start', 'Start here'], ['use', 'Using the app'], ['how', 'How it works'], ['quantum', 'Quantum safety'], ['tools', 'Requests, receipts, records'], ['relayer', 'The relayer'], ['limits', 'Limits and risks'], ['run', 'Run it yourself']];
+const nav = [['start', 'Start here'], ['use', 'Using the app'], ['how', 'How it works'], ['quantum', 'Quantum safety'], ['tools', 'Requests, receipts, records'], ['relayer', 'The relayer'], ['limits', 'Limits and risks'], ['build', 'SDK and agents'], ['run', 'Run it yourself']];
 
 mount(
   <>
@@ -44,7 +44,8 @@ mount(
         <h2 id="tools">Requests, receipts, records</h2>
         <ul>
           <li><strong>Payment link.</strong> Holds your code, an amount and a short reason. All of it sits after the # sign, a part of the address that browsers do not send to servers.</li>
-          <li><strong>Pay many.</strong> Up to ten payments, one after another. Each has its own fee. If one stops, the unpaid lines stay in the form.</li>
+          <li><strong>Pay many.</strong> Up to ten payments, one after another, to payment codes or 0x addresses. A payment to an 0x address is a withdrawal, so that address and amount are public. Each has its own fee, and you can add random pauses. If one stops, the unpaid lines stay in the form.</li>
+          <li><strong>Leave later.</strong> The relayer holds a finished payment and sends it at a random time, up to four and a half days later in the app. You can close the page, and cancel until it leaves. The notes it uses are reserved until then, including your change.</li>
           <li><strong>Receipt.</strong> Opens one note to one reader. It is signed with ML-DSA-65, a post-quantum signature, and the reader sees the signer's six words.</li>
           <li><strong>Statement.</strong> A CSV file of your notes with dates and transactions, made on your device.</li>
           <li><strong>Viewing key.</strong> Shows every incoming note, past and future. It cannot spend and does not show what was spent. You cannot take it back.</li>
@@ -52,7 +53,8 @@ mount(
         </ul>
 
         <h2 id="relayer">The relayer</h2>
-        <p>If your own wallet sent a withdrawal, it would tie itself to the money. The relayer sends it instead and takes its fee from the pool. It cannot redirect or change anything. It can refuse to send, and it sees your IP address and the time.</p>
+        <p>If your own wallet sent a withdrawal, it would tie itself to the money. The relayer sends it instead and takes its fee from the pool. It cannot redirect or change anything. It can refuse to send, and it sees your IP address and the time. For a withdrawal it knows the address and amount before the chain does, which matters most when you let it leave later.</p>
+        <p>Requests to it are sealed with the same post-quantum encryption as notes and padded to one size.</p>
         <p>If it is down, tick “Send from my own wallet”. Your funds never depend on the relayer. You can also set your own under Safety.</p>
 
         <h2 id="limits">Limits and risks</h2>
@@ -65,6 +67,14 @@ mount(
           <li>Privacy pools are regulated differently from place to place. Get legal advice before you run one for other people.</li>
           <li>The contract has no owner, so nobody can pause it, upgrade it or return lost funds.</li>
         </ul>
+
+        <h2 id="build">SDK and agents</h2>
+        <p>The same functions work without this site: as a TypeScript client, on the command line, and as a server for AI agents. An agent can only read until you set a daily limit.</p>
+        <pre>{`npm run oak -- balance
+npm run oak -- pay oak1… 25 USDG --in 6h
+npm run oak -- withdraw 0x… 50 USDG --self   # without a relayer
+npm run mcp                                  # for AI agents`}</pre>
+        <p>All commands and settings are in <a href="https://github.com/zkhollowoak/hollowoak/blob/main/docs/SDK.md">docs/SDK.md</a>.</p>
 
         <h2 id="run">Run it yourself</h2>
         <pre>{`npm install

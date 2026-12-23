@@ -5,7 +5,10 @@ import {
 import { mnemonicToAccount } from 'viem/accounts';
 import { poolAbi } from '../../sdk/abi.ts';
 import { ETH } from '../../sdk/crypto.ts';
+import { findRelayer } from '../../sdk/relay.ts';
 import type { ExtData, PoolProof } from '../../sdk/transact.ts';
+
+export { sendRelayed, type RelayerInfo } from '../../sdk/relay.ts';
 
 export interface Deployment {
   network: string; chainId: number; rpc: string; explorer: string; relayers: string[];
@@ -15,7 +18,12 @@ export interface Deployment {
 export async function loadDeployment(): Promise<Deployment> {
   for (const name of import.meta.env.VITE_NETWORK ? [import.meta.env.VITE_NETWORK] : import.meta.env.PROD ? ['mainnet', 'testnet'] : ['local', 'mainnet', 'testnet']) {
     const r = await fetch(`/deployments/${name}.json`).catch(() => null);
-    if (r?.ok && r.headers.get('content-type')?.includes('json')) return r.json();
+    if (r?.ok && r.headers.get('content-type')?.includes('json')) {
+      const d: Deployment = await r.json();
+      // A mirror, such as an onion site, can serve the RPC and the relayer from its own address: "/rpc", "/relayer".
+      const full = (u: string) => (u.startsWith('/') ? location.origin + u : u);
+      return { ...d, rpc: ownRpc() || full(d.rpc), relayers: d.relayers.map(full) };
+    }
   }
   throw new Error('The pool is not deployed yet. Come back later, or run it on your own computer with the steps in the docs.');
 }
@@ -100,40 +108,30 @@ export async function sendDirect(c: PublicClient, d: Deployment, w: Wallet, tx: 
   return done(c, await w.client.writeContract(request as never));
 }
 
-export interface RelayerInfo { url: string; address: Address; ethFee: bigint; tokenFee: bigint }
-
 const RELAYER_SLOT = 'hollowoak.relayer';
+const RPC_SLOT = 'hollowoak.rpc';
 export const ownRelayer = () => localStorage.getItem(RELAYER_SLOT) ?? '';
+export const ownRpc = () => localStorage.getItem(RPC_SLOT) ?? '';
+
+function safeUrl(text: string): URL {
+  const u = new URL(text);
+  if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname) && !u.hostname.endsWith('.onion')) throw new Error('The address must start with https://');
+  return u;
+}
 export function setOwnRelayer(url: string) {
   if (!url) return localStorage.removeItem(RELAYER_SLOT);
-  const u = new URL(url);
-  if (u.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(u.hostname)) throw new Error('A relayer address must start with https://');
-  localStorage.setItem(RELAYER_SLOT, u.origin);
+  localStorage.setItem(RELAYER_SLOT, safeUrl(url).href.replace(/\/$/, ''));
+}
+/** Checked against the pool's chain before it is saved. */
+export async function setOwnRpc(url: string, chainId: number) {
+  if (!url) return localStorage.removeItem(RPC_SLOT);
+  const href = safeUrl(url).href;
+  const id = await createPublicClient({ transport: http(href, { retryCount: 0, timeout: 8000 }) }).getChainId().catch(() => null);
+  if (id !== chainId) throw new Error(id === null ? 'That RPC does not answer.' : `That RPC is on chain ${id}. This pool is on chain ${chainId}.`);
+  localStorage.setItem(RPC_SLOT, href);
 }
 
-/** The first relayer that answers for this pool. */
-export async function relayerInfo(d: Deployment): Promise<RelayerInfo> {
-  for (const url of [ownRelayer(), ...d.relayers].filter(Boolean)) {
-    try {
-      const r = await fetch(`${url}/info`, { signal: AbortSignal.timeout(6000) });
-      const j = await r.json();
-      if (r.ok && j.chainId === d.chainId && j.pool.toLowerCase() === d.pool.toLowerCase()) {
-        return { url, address: j.address, ethFee: BigInt(j.ethFee), tokenFee: BigInt(j.tokenFee) };
-      }
-    } catch { /* try the next one */ }
-  }
-  throw new Error('No relayer answers.');
-}
-
-export async function sendRelayed(url: string, tx: { proof: PoolProof; ext: ExtData }): Promise<Hex> {
-  const r = await fetch(`${url}/relay`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ proof: tx.proof, ext: tx.ext }, (_, v) => (typeof v === 'bigint' ? v.toString() : v)),
-  });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error ?? 'The relayer refused this.');
-  return j.hash;
-}
+export const relayerInfo = (d: Deployment) => findRelayer([ownRelayer(), ...d.relayers].filter(Boolean), d);
 
 /** Turns library errors into one plain sentence. */
 export function explain(e: any): string {

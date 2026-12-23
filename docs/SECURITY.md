@@ -7,7 +7,7 @@ Status: not audited. [AUDIT.md](AUDIT.md) is the package for auditors, with the 
 | Party | Can | Cannot |
 |---|---|---|
 | Contract deployer | Nothing after deployment | Pause, upgrade, withdraw, change caps |
-| Relayer | Refuse to send; see IP address and time | Change recipient, amount, fee or notes |
+| Relayer | Refuse or delay; see IP address and time; see a withdrawal's address and amount before the chain does | Change recipient, amount, fee or notes |
 | RPC provider | See an IP address reading the pool | Tell which notes belong to it |
 | Setup contributor | Forge proofs if they kept the setup secret | Read notes or link payments |
 | USDG issuer | Freeze the pool's USDG | Touch ETH in the pool |
@@ -20,6 +20,8 @@ Status: not audited. [AUDIT.md](AUDIT.md) is the package for auditors, with the 
 - **Hybrid KEM.** X-Wing holds if either ML-KEM-768 or X25519 holds.
 - **Commitment as associated data.** A sealed note only opens next to its own leaf. After opening, the client recomputes the commitment, so a dishonest sender cannot fake an amount.
 - **Deposits end.** Groth16 soundness is the part that quantum computers break. A fixed end date and caps limit what can be at stake. Withdrawals have no end date, so funds left behind remain exposed.
+- **Sealed requests.** Requests to the relayer are encrypted with X-Wing and padded to one size, so a proxy that ends HTTPS does not see them.
+- **Written down before sending.** The app saves a delayed payment before the relayer gets it. If the answer is lost, the notes stay reserved until the relayer says what happened, so nobody pays twice.
 - **Depth 32.** A full tree would block withdrawals, because every transaction inserts notes. 2^32 leaves makes filling it impractical.
 - **Roots never expire.** The tree only grows, so an old root cannot prove anything false. Slow users do not get stuck.
 
@@ -33,7 +35,10 @@ Status: not audited. [AUDIT.md](AUDIT.md) is the package for auditors, with the 
 6. JavaScript cannot reliably erase secrets from memory.
 7. A payment through the relayer shows the fee and its asset.
 8. A viewing key cannot be revoked.
-9. The proof system itself is not post-quantum. A STARK verifier would fix that and does not exist here.
+9. A delayed payment leaves its details with the relayer for up to seven days, encrypted on its disk. A relayer that ignores a cancel can still send it, until you spend the same notes yourself. If a relayer disappears, the app lets you free the notes at once, and does it by itself two days after the due time.
+10. The page protections (Content-Security-Policy) allow connections to any https address, because people can set their own RPC. They stop foreign scripts, not a changed site.
+11. The command line and agent server read the 24 words from the environment. Other programs of the same user can read them too.
+12. The proof system itself is not post-quantum. A STARK verifier would fix that and does not exist here.
 
 ## Recommended before mainnet
 

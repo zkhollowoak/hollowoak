@@ -56,6 +56,22 @@ export class Scanner {
     return this.found.filter((n) => n.nullifier === null || !this.spent.has(n.nullifier));
   }
 
+  /** Nullifiers promised to a payment that leaves later. */
+  held = new Set<bigint>();
+
+  /** Notes that are free to spend now. */
+  get ready(): OwnedNote[] {
+    return this.found.filter((n) => n.nullifier !== null && !this.spent.has(n.nullifier) && !this.held.has(n.nullifier));
+  }
+
+  isSpent(nullifier: bigint): boolean {
+    return this.spent.has(nullifier);
+  }
+
+  readyBalance(asset: Hex): bigint {
+    return this.ready.filter((n) => BigInt(n.asset) === BigInt(asset)).reduce((s, n) => s + n.amount, 0n);
+  }
+
   /** Every note ever received, spent or not. */
   get history(): (OwnedNote & { spent: boolean })[] {
     return this.found.map((n) => ({ ...n, spent: n.nullifier !== null && this.spent.has(n.nullifier) }));

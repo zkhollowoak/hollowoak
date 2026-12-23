@@ -1,45 +1,97 @@
 # Hollowoak
 
-A shielded pool for ETH and USDG on Robinhood Chain. Deposit, pay people privately inside, withdraw to a new address through a relayer. Notes are encrypted with ML-KEM-768 and X25519 together, so a copy of the chain saved today should stay unreadable even to a quantum computer.
+[![checks](https://github.com/zkhollowoak/hollowoak/actions/workflows/ci.yml/badge.svg)](https://github.com/zkhollowoak/hollowoak/actions/workflows/ci.yml)
 
-**Not audited. Not deployed to mainnet yet.** When it is, the addresses will be in `web/public/deployments/mainnet.json`. Independent project, not affiliated with Robinhood.
+Private payments in ETH and USDG on Robinhood Chain. Deposit, pay people inside the pool, withdraw to a new address through a relayer. Notes are encrypted with ML-KEM-768 and X25519 together, so a copy of the chain saved today should stay unreadable even to a quantum computer.
+
+> **Not audited. Not deployed to mainnet yet.** When it is, the addresses will be in `web/public/deployments/mainnet.json`. Independent project, not affiliated with Robinhood.
+
+![The app on a local test chain, with one payment set to leave later](web/public/app.webp)
+
+**Read next:** [Protocol](docs/PROTOCOL.md) · [Security and trust](docs/SECURITY.md) · [SDK, command line, agents](docs/SDK.md) · [Relayer API](docs/RELAYER.md) · [For auditors](docs/AUDIT.md)
 
 ## What it does
 
-- Private payments, one or up to ten at once
-- Payment links and reusable payment codes with six check words
-- Withdrawals through a relayer, or from your own wallet if it is down
-- Receipts signed with ML-DSA-65, CSV statements, viewing keys
-- A check-up that warns about what gives you away
+| | |
+|---|---|
+| **Pay** | One person, or up to ten at once. Mix private codes and public 0x addresses |
+| **Pay later** | The relayer sends it at a random time, up to seven days ahead. You can close the app, and cancel until it leaves |
+| **Get paid** | Reusable payment codes with six check words, and payment links |
+| **Prove it** | Receipts signed with ML-DSA-65, CSV statements, viewing keys |
+| **Stay hidden** | A check-up for things that give you away, common amounts, your own RPC and relayer |
+| **Get out** | Send from your own wallet if every relayer is down, or from the command line if the site is gone |
+| **Build on it** | TypeScript client, command line, and a server for AI agents with daily limits |
 
 The contract has no owner, no pause and no upgrade. Caps and the end date for deposits are fixed at deployment. Withdrawals never end.
 
+## How it works
+
+```mermaid
+flowchart LR
+  W[Your wallet] -- "deposit: public" --> P[(Pool contract)]
+  A[App, command line or agent<br/>keys and proofs stay here] -- "sealed request" --> R[Relayer<br/>pays gas]
+  R -- "proof" --> P
+  P -- "withdrawal: address and amount public" --> N[New address]
+  P -. "encrypted notes, all of them" .-> A
+```
+
+A balance is a set of notes. The contract stores only a hash of each. To spend, your device proves that it owns up to two notes and that the sums match, without saying which notes. The relayer sends the proof, so your wallet does not appear. It cannot change the recipient, the amount or its own fee.
+
+| Step | Your wallet | Amount | Other side |
+|---|---|---|---|
+| Deposit | public | public | none |
+| Private payment | hidden | hidden | hidden |
+| Withdrawal | hidden | public | public |
+
+A small pool hides little. Time and unusual amounts give people away.
+
 ## What is post-quantum
 
-| Part | Strong quantum computer |
-|---|---|
-| Note contents, spend key, secrecy of old proofs, receipt signatures | Expected to hold |
-| Forging a Groth16 proof | Breaks. Caps and an end date for deposits limit the damage |
-| Wallet signatures on the chain | Breaks |
+| Part | Built with | Strong quantum computer |
+|---|---|---|
+| Notes, and requests to the relayer | X-Wing (ML-KEM-768 with X25519) | Expected to hold |
+| Spend key, commitments | Poseidon hash | Expected to hold |
+| Receipts | ML-DSA-65 | Expected to hold |
+| Secrecy of old proofs | Groth16 zero-knowledge | Holds |
+| Forging a proof | Groth16 soundness, BN254 | **Breaks.** Caps and an end date for deposits limit the damage |
+| Wallet signatures | ECDSA, set by the chain | **Breaks** |
 
-Details: [docs/PROTOCOL.md](docs/PROTOCOL.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/AUDIT.md](docs/AUDIT.md).
+## Run it
 
-## Run locally
-
-Needs Node 22 or later.
+Needs Node 22.9 or later. No keys or funds.
 
 ```
 npm install
 npm run circuit      # a few minutes the first time, then cached
 npm run contracts
-npm run dev          # http://localhost:5180
+npm run dev          # chain, contracts, relayer and app on http://localhost:5180
+```
+
+Then, in a second terminal, with 24 words from `npm run oak -- new` in `.env` as `OAK_PHRASE` and `NETWORK=local`:
+
+```
+npm run oak -- balance
 ```
 
 | Command | What it checks |
 |---|---|
-| `npm test` | Keys, notes, contract, and attacks on it |
+| `npm test` | Keys, notes, contract, circuit, relayer, client, and attacks on them |
 | `npm run test:fork` | The whole flow with real USDG on a private copy of mainnet |
 | `npm run check:testnet` | Bytecode and a real proof on Robinhood Chain Testnet, read-only |
+| `npm run audit:check` | Circuit attacks and a random accounting run |
+
+## Layout
+
+| Folder | Holds |
+|---|---|
+| `circuits/`, `contracts/` | The circom circuit and the pool. Frozen for the audit |
+| `sdk/` | Keys, notes, scanning, proving, and the `Hollowoak` client |
+| `relayer/` | Sends proofs, now or later |
+| `web/` | Site, app and docs |
+| `scripts/` | Builds, ceremony, deployment, command line, agent server |
+| `examples/` | Short programs that use the client |
+| `test/` | Tests. `test/fork/` needs an internet connection |
+| `art/` | Blender source for the pictures |
 
 ## Deploy to mainnet
 
@@ -60,10 +112,11 @@ npm run ceremony -- finish build/ceremony/0001.zkey
 
 Each person contributes on their own computer and passes the new file on.
 
-## Layout
+## Not built
 
-`circuits/` circom circuit, `contracts/` pool, `sdk/` keys, notes, scanning and proving, `relayer/` server, `web/` site, app and docs, `scripts/` builds, ceremony and deployment, `art/` Blender source for the pictures.
+- **A hash-based proof system.** It would close the biggest quantum gap. It needs a new contract and its own audit.
+- **Screening of deposits.** See the known gaps in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## License
 
-`contracts/Hollowoak.sol` is MIT. The circuit builds on circomlib, and the verifier and prover on snarkjs, both GPL-3.0, so the combined app falls under GPL-3.0.
+GPL-3.0, see [LICENSE](LICENSE). The circuit builds on circomlib, and the verifier and prover on snarkjs, both GPL-3.0. `contracts/Hollowoak.sol` alone is MIT.

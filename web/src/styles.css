@@ -175,3 +175,24 @@ label.check input { width: 19px; min-height: 19px; height: 19px; margin: 3px 0 0
   .gate { margin: 40px auto; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+
+/* overview, common amounts */
+.block { margin-top: 36px; }
+.steps { list-style: none; padding: 0; margin: 22px 0 0; counter-reset: s; }
+.steps li { counter-increment: s; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 18px 0; border-top: 1px solid var(--line); }
+.steps li::before { content: counter(s); font: 500 26px/1 var(--serif); }
+.steps p { margin: 4px 0 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.chips button { font: inherit; padding: 5px 11px; border: 1px solid var(--line); border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+.chips button:hover, .chips button:focus-visible { border-color: currentColor; }
+.bal small { display: block; font-size: 13px; }
+@media (max-width: 620px) { .steps li { grid-template-columns: 34px minmax(0, 1fr); } .steps li > .row { grid-column: 2; } }
+
+/* landing: the app itself */
+.tour { border-top: 1px solid var(--line); }
+.tour img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 5px; }
+.tour dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; margin: 40px 0 0; }
+.tour dl > div { padding: 20px 0; border-top: 1px solid var(--line); }
+.tour dt { font: 500 1.5rem/1.15 var(--serif); }
+.tour dd { margin: 6px 0 0; color: var(--soft); }
+@media (max-width: 860px) { .tour dl { grid-template-columns: 1fr; } }

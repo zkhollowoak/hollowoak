@@ -1,6 +1,6 @@
 # Audit package
 
-For a reviewer who has never seen this project. Nothing is deployed on mainnet. Please review the Git tag `audit-rc1`.
+For a reviewer who has never seen this project. Nothing is deployed on mainnet. Please review the Git tag `audit-rc2`. Its contract and circuit are identical to `audit-rc1`. Only the relayer, SDK, app and tools changed.
 
 This page and the checks below come from the project itself, with AI help. They are preparation, not an audit.
 
@@ -17,9 +17,10 @@ Read [PROTOCOL.md](PROTOCOL.md) for formats and [SECURITY.md](SECURITY.md) for t
 | 1 | `circuits/transact.circom` | 93 | A missing constraint can mint money |
 | 1 | `contracts/Hollowoak.sol` | 175 | Holds the funds |
 | 1 | `scripts/ceremony.mjs`, `scripts/circuit-lib.mjs` | 96 | Makes the proving key and `Verifier.sol` |
-| 2 | `sdk/crypto.ts`, `sdk/transact.ts`, `sdk/tree.ts`, `sdk/scan.ts` | 519 | Keys, note encryption, proof inputs |
+| 2 | `sdk/crypto.ts`, `sdk/transact.ts`, `sdk/tree.ts`, `sdk/scan.ts` | 553 | Keys, note encryption, proof inputs |
 | 2 | `scripts/deploy.ts`, `scripts/deploy-lib.ts` | 96 | Settings that can never change |
-| 3 | `relayer/server.ts` | 126 | Holds a gas wallet, sees IP addresses |
+| 2 | `sdk/relay.ts`, `sdk/jobs.ts`, `sdk/client.ts` | 265 | Delayed payments, and not paying twice |
+| 3 | `relayer/server.ts` | 226 | Holds a gas wallet and waiting payments, sees IP addresses |
 
 Dependencies that matter: circomlib (Poseidon, Num2Bits, ForceEqualIfEnabled, Switcher), snarkjs (setup, prover, verifier template), poseidon-solidity, OpenZeppelin SafeERC20 and ReentrancyGuard, noble and scure libraries.
 
@@ -56,6 +57,7 @@ Out of scope: page design, `art/`, `contracts/test/`.
 | Random accounting run with real proofs (`test/accounting.test.ts`) | 24 steps, property 1 held after each. Set `SEED` and `STEPS` for more |
 | Contract attacks (`test/attack.test.ts`) | All refused with the expected error |
 | Relayer (`test/relayer.test.ts`) | Passes after one fix, below |
+| Delayed payments, sealed requests, client, agent limits (`test/client.test.ts`) | Passes, also across a relayer restart |
 | Full flow with real USDG on a private copy of mainnet (`npm run test:fork`) | Passes |
 | `npm audit` | 0 known problems in shipped packages. Development tools still have some |
 

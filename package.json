@@ -1,6 +1,6 @@
 {
   "name": "hollowoak",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Shielded pool for Robinhood Chain with post-quantum note encryption",
@@ -18,6 +18,8 @@
     "web": "vite web",
     "web:build": "vite build web",
     "dev": "tsx scripts/dev.ts",
+    "oak": "tsx --env-file-if-exists=.env scripts/oak.ts",
+    "mcp": "tsx --env-file-if-exists=.env scripts/mcp.ts",
     "wallets": "node scripts/wallets.mjs",
     "ceremony": "node scripts/ceremony.mjs",
     "deploy:mainnet": "tsx --env-file=.env scripts/deploy.ts mainnet",
@@ -54,5 +56,5 @@
     "typescript": "^5.9.3",
     "vite": "^8.4.5"
   },
-  "license": "SEE LICENSE IN README.md"
+  "license": "GPL-3.0-only"
 }

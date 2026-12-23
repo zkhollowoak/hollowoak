@@ -1,0 +1,209 @@
+import {
+  createPublicClient, createWalletClient, defineChain, erc20Abi, formatUnits, http, isAddress, parseUnits,
+  type Address, type PublicClient,
+} from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { poolAbi } from './abi.ts';
+import { ETH, decodeCode, encodeCode, keysFromPhrase, type Hex, type Keys } from './crypto.ts';
+import { JobBook, type Job } from './jobs.ts';
+import { findRelayer, pickTime, sendRelayed, type JobState, type RelayerInfo } from './relay.ts';
+import { Scanner, type Store } from './scan.ts';
+import { buildTransaction, chooseNotes, type Artifacts, type Request } from './transact.ts';
+
+export type Asset = 'ETH' | 'USDG';
+const DECIMALS = { ETH: 18, USDG: 6 };
+
+export interface PoolInfo { chainId: number; rpc: string; pool: Address; token: Address; block: number; relayers: string[] }
+
+export interface Options {
+  deployment: PoolInfo;
+  /** The 24 words of a Hollowoak balance. Never the phrase of a normal wallet. */
+  phrase: string;
+  artifacts: Artifacts;
+  rpc?: string;
+  relayers?: string[];
+  /** A funded wallet, only needed for deposits and for sending without a relayer. */
+  walletKey?: Hex;
+  store?: Store;
+  /** Refuses a relayer that asks for more than this. Defaults: 1 USDG and 0.0005 ETH. */
+  maxFee?: Partial<Record<Asset, string>>;
+}
+
+export interface SendOptions {
+  /** Seconds to wait before it leaves, at most seven days. The real time is random after that. */
+  delay?: number;
+  /** Send from `walletKey` instead of the relayer. Shows that wallet on the chain. */
+  self?: boolean;
+}
+
+/** Headless access to a private balance. Keys and proofs stay in this process. */
+export class Hollowoak {
+  readonly keys: Keys;
+  readonly client: PublicClient;
+  readonly scan: Scanner;
+  private readonly book: JobBook;
+  private readonly chain;
+  private loaded = false;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly o: Options) {
+    this.keys = keysFromPhrase(o.phrase);
+    const rpc = o.rpc || o.deployment.rpc;
+    this.chain = defineChain({
+      id: o.deployment.chainId, name: 'Robinhood Chain', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpc] } },
+    });
+    this.client = createPublicClient({ chain: this.chain, transport: http(rpc) }) as PublicClient;
+    const memory = new Map<string, Uint8Array>();
+    const store = o.store ?? { get: async (k) => memory.get(k), set: async (k, v) => void memory.set(k, v) };
+    this.scan = new Scanner(this.client, o.deployment.pool, BigInt(o.deployment.block), this.keys, store);
+    this.book = new JobBook(store, o.deployment.pool, this.keys);
+  }
+
+  /** Give this to people who want to pay you. */
+  get code(): string {
+    return encodeCode(this.keys);
+  }
+
+  private assetOf = (a: Asset): Hex => (a === 'ETH' ? ETH : this.o.deployment.token);
+  parse(amount: string, a: Asset): bigint {
+    if (!/^\d+(\.\d+)?$/.test(amount) || (amount.split('.')[1] ?? '').length > DECIMALS[a]) throw new Error(`"${amount}" is not a valid ${a} amount.`);
+    const v = parseUnits(amount, DECIMALS[a]);
+    if (v === 0n) throw new Error('The amount must be above zero.');
+    return v;
+  }
+  format = (v: bigint, a: Asset) => formatUnits(v, DECIMALS[a]);
+
+  async sync(): Promise<void> {
+    await this.scan.sync();
+    if (!this.loaded) { await this.book.load(this.scan); this.loaded = true; }
+    if (!(await this.scan.verified())) throw new Error('The chain does not confirm what the RPC returned. Try again or use another RPC.');
+    for (const j of this.book.list) if (this.book.isOver(j, this.scan)) await this.book.remove(j.ticket, this.scan);
+  }
+
+  /** `ready` can be spent now. The rest is reserved for payments that leave later. */
+  async balance(): Promise<Record<Asset, { total: string; ready: string; notes: number }>> {
+    await this.sync();
+    const one = (a: Asset) => ({
+      total: this.format(this.scan.balance(this.assetOf(a)), a), ready: this.format(this.scan.readyBalance(this.assetOf(a)), a),
+      notes: this.scan.notes.filter((n) => BigInt(n.asset) === BigInt(this.assetOf(a))).length,
+    });
+    return { ETH: one('ETH'), USDG: one('USDG') };
+  }
+
+  relayer(): Promise<RelayerInfo> {
+    return findRelayer(this.o.relayers?.length ? this.o.relayers : this.o.deployment.relayers, this.o.deployment);
+  }
+
+  private wallet() {
+    if (!this.o.walletKey) throw new Error('This needs a wallet key.');
+    return createWalletClient({ account: privateKeyToAccount(this.o.walletKey), chain: this.chain, transport: http(this.o.rpc || this.o.deployment.rpc) });
+  }
+
+  /** One action at a time, so two calls never pick the same note. */
+  private inTurn<T>(job: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(job, job);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  private async done(hash: Hex): Promise<Hex> {
+    const r = await this.client.waitForTransactionReceipt({ hash });
+    if (r.status !== 'success') throw new Error('The transaction failed on chain. Nothing moved.');
+    return hash;
+  }
+
+  private async sendSelf(tx: Awaited<ReturnType<typeof buildTransaction>>, value = 0n) {
+    const w = this.wallet();
+    const { request } = await this.client.simulateContract({
+      account: w.account, address: this.o.deployment.pool, abi: poolAbi, functionName: 'transact', args: [tx.proof, tx.ext], value,
+    });
+    return this.done(await w.writeContract(request as never));
+  }
+
+  private base = (asset: Hex) => ({ chainId: this.o.deployment.chainId, pool: this.o.deployment.pool, keys: this.keys, tree: this.scan.tree, asset });
+
+  /** Public: shows the wallet, the asset and the amount. */
+  deposit(amount: string, a: Asset): Promise<Hex> {
+    return this.inTurn(async () => {
+      const v = this.parse(amount, a);
+      const w = this.wallet();
+      if (a === 'USDG') {
+        const { token, pool } = this.o.deployment;
+        const allowed = await this.client.readContract({ address: token, abi: erc20Abi, functionName: 'allowance', args: [w.account.address, pool] });
+        if (allowed < v) await this.done(await w.writeContract({ address: token, abi: erc20Abi, functionName: 'approve', args: [pool, v] }));
+      }
+      await this.sync();
+      const hash = await this.sendSelf(await buildTransaction({ ...this.base(this.assetOf(a)), inputs: [], deposit: v }, this.o.artifacts), a === 'ETH' ? v : 0n);
+      await this.sync();
+      return hash;
+    });
+  }
+
+  /** Pays an `oak1` code. Sender, receiver and amount stay hidden. */
+  pay(code: string, amount: string, a: Asset, how: SendOptions = {}) {
+    const to = decodeCode(code);
+    return this.spend(a, { pay: { to, amount: this.parse(amount, a) } }, code, how);
+  }
+
+  /** Pays a normal 0x address. The address and the amount become public, where it came from does not. */
+  withdraw(to: string, amount: string, a: Asset, how: SendOptions = {}) {
+    if (!isAddress(to) || BigInt(to) === 0n) throw new Error('That is not a full 0x address.');
+    return this.spend(a, { withdraw: this.parse(amount, a), recipient: to }, to, how);
+  }
+
+  /** Joins the two largest notes, because one transaction can spend two at most. */
+  merge(a: Asset, how: Pick<SendOptions, 'self'> = {}) {
+    return this.spend(a, {}, 'merge', how);
+  }
+
+  private spend(a: Asset, what: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, to: string, how: SendOptions): Promise<{ hash?: Hex; at?: number; fee: string }> {
+    return this.inTurn(async () => {
+      const relayer = how.self ? null : await this.relayer();
+      const fee = relayer ? (a === 'ETH' ? relayer.ethFee : relayer.tokenFee) : 0n;
+      const max = this.parse(this.o.maxFee?.[a] ?? (a === 'ETH' ? '0.0005' : '1'), a);
+      if (fee > max) throw new Error(`The relayer asks for ${this.format(fee, a)} ${a}. The limit is ${this.format(max, a)}.`);
+      await this.sync();
+      const asset = this.assetOf(a);
+      const mine = this.scan.ready.filter((n) => BigInt(n.asset) === BigInt(asset));
+      const amount = what.pay?.amount ?? what.withdraw ?? 0n;
+      let inputs;
+      if (amount) {
+        if (amount + fee > this.scan.readyBalance(asset)) throw new Error(`This needs ${this.format(amount + fee, a)} ${a} with the fee. ${this.format(this.scan.readyBalance(asset), a)} is ready.`);
+        inputs = chooseNotes(mine, amount + fee);
+        if (!inputs) throw new Error('This amount needs more than two notes. Merge first.');
+      } else {
+        inputs = mine.sort((x, y) => (x.amount > y.amount ? -1 : 1)).slice(0, 2);
+        if (inputs.length < 2) throw new Error('There is nothing to merge.');
+      }
+      const tx = await buildTransaction({ ...this.base(asset), inputs, fee, relayer: relayer?.address, ...what }, this.o.artifacts);
+      const paid = this.format(fee, a);
+      if (!relayer) { const hash = await this.sendSelf(tx); await this.sync(); return { hash, fee: paid }; }
+      if (how.delay) {
+        const at = pickTime(how.delay);
+        await this.book.schedule(relayer, tx, { at, kind: what.pay ? 'pay' : 'withdraw', asset, amount: amount.toString(), to }, inputs, this.scan);
+        return { at, fee: paid };
+      }
+      const hash = await sendRelayed(relayer, tx);
+      await this.sync();
+      return { hash, fee: paid };
+    });
+  }
+
+  /** Payments that have not left yet, with what the relayer says about them. */
+  async waiting(): Promise<(Job & { status: JobState | null })[]> {
+    await this.sync();
+    return Promise.all(this.book.list.map(async (j) => ({ ...j, status: await this.book.status(j, this.o.deployment) })));
+  }
+
+  /**
+   * Stops a waiting payment and frees its notes. `force` frees them without asking the relayer, for when it is gone.
+   * It could then still send the payment, until you spend the same notes.
+   */
+  async cancel(ticket: Hex, force = false): Promise<JobState['state']> {
+    await this.sync();
+    const job = this.book.list.find((j) => j.ticket === ticket);
+    if (!job) throw new Error('There is no such waiting payment.');
+    if (force) { await this.book.remove(ticket, this.scan); return 'cancelled'; }
+    return this.book.cancel(job, this.o.deployment, this.scan);
+  }
+}

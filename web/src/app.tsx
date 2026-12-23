@@ -5,11 +5,13 @@ import {
   makeReceipt, newPhrase, receiptMatches, receiptSigner, signReceipt, signerWords, validPhrase,
   type Hex, type Keys, type Note, type PayRequest, type PaymentCode, type ViewKeys,
 } from '../../sdk/crypto.ts';
+import { JobBook, type Job } from '../../sdk/jobs.ts';
+import { pickTime, type JobState } from '../../sdk/relay.ts';
 import { Scanner } from '../../sdk/scan.ts';
 import { buildTransaction, chooseNotes, type OwnedNote, type Request } from '../../sdk/transact.ts';
 import {
-  approve, clientOf, connect, explain, findWallets, loadDeployment, mintTest, ownRelayer, publicBalance, relayerInfo, sendDirect, sendRelayed,
-  setOwnRelayer, testWallet, type Deployment, type Found, type RelayerInfo, type Wallet,
+  approve, clientOf, connect, explain, findWallets, loadDeployment, mintTest, ownRelayer, ownRpc, publicBalance, relayerInfo, sendDirect, sendRelayed,
+  setOwnRelayer, setOwnRpc, testWallet, type Deployment, type Found, type RelayerInfo, type Wallet,
 } from './net.ts';
 import { Footer, Logo, mount } from './shared.tsx';
 import { browserStore } from './store.ts';
@@ -157,6 +159,7 @@ interface Ctx {
   setWallet: (w: Wallet) => void; refresh: () => Promise<void>;
   assetOf: (s: Symbol_) => Hex;
   request: PayRequest | null;
+  book: JobBook; go: (t: Tab) => void;
 }
 
 function Amount({ text, setText, sym, setSym, hint }: { text: string; setText: (t: string) => void; sym: Symbol_; setSym: (s: Symbol_) => void; hint?: string }) {
@@ -170,6 +173,13 @@ function Amount({ text, setText, sym, setSym, hint }: { text: string; setText: (
     </label>
   );
 }
+
+const COMMON = { USDG: ['10', '50', '100', '500'], ETH: ['0.01', '0.05', '0.1', '0.5'] };
+
+/** Everyone who uses the same few amounts hides everyone else. */
+const Common = ({ sym, pick }: { sym: Symbol_; pick: (t: string) => void }) => (
+  <div className="chips"><span>Amounts others use too</span>{COMMON[sym].map((x) => <button key={x} type="button" onClick={() => pick(x)}>{x}</button>)}</div>
+);
 
 function WalletRow({ c }: { c: Ctx }) {
   const { say, busy, run } = useAction();
@@ -235,6 +245,7 @@ function Deposit({ c }: { c: Ctx }) {
         {c.wallet && (
           <form onSubmit={submit}>
             <Amount {...{ text, setText, sym, setSym }} hint={`${have === null ? 'Reading your wallet' : `Your wallet holds ${show(have, sym)}`}. The pool has room for ${show(cap > inside ? cap - inside : 0n, sym)}.`} />
+            <Common sym={sym} pick={setText} />
             {live && <label className="check"><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I know this code has not been audited, and that I could lose everything I deposit.</label>}
             <div className="row">
               <button className="btn" disabled={busy || !text || !ok}>Deposit</button>
@@ -252,6 +263,7 @@ function Deposit({ c }: { c: Ctx }) {
 function useSpend(c: Ctx) {
   const [relayer, setRelayer] = useState<RelayerInfo | null | undefined>(undefined);
   const [direct, setDirect] = useState(false);
+  const [delay, setDelay] = useState(0);
   useEffect(() => {
     const ask = () => relayerInfo(c.d).then(setRelayer, () => setRelayer(null));
     ask();
@@ -260,27 +272,35 @@ function useSpend(c: Ctx) {
   }, [c.d]);
   const feeOf = (s: Symbol_) => (direct || !relayer ? 0n : s === 'ETH' ? relayer.ethFee : relayer.tokenFee);
 
-  const spend = async (sym: Symbol_, extra: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, step: (t: string) => void, fixed?: OwnedNote[]) => {
+  const spend = async (sym: Symbol_, extra: Pick<Request, 'pay' | 'withdraw' | 'recipient'>, step: (t: string) => void, fixed?: OwnedNote[], later?: string) => {
     if (!direct && !relayer) throw new Error('The relayer does not answer. You can send from your own wallet instead.');
     if (direct && !c.wallet) throw new Error('Connect a wallet first, or use the relayer.');
     await c.scan.sync();
     if (!(await c.scan.verified())) throw new Error('The chain does not confirm what this app read. Wait a moment and try again.');
     const asset = c.assetOf(sym);
-    const mine = c.scan.notes.filter((n) => BigInt(n.asset) === BigInt(asset));
+    const mine = c.scan.ready.filter((n) => BigInt(n.asset) === BigInt(asset));
     const now = direct ? null : await relayerInfo(c.d);
     const fee = now ? (sym === 'ETH' ? now.ethFee : now.tokenFee) : 0n;
+    if (fee > feeOf(sym) * 5n / 4n) throw new Error(`The fee went up to ${show(fee, sym)}. Check it and try again.`);
     const target = (extra.pay?.amount ?? 0n) + (extra.withdraw ?? 0n) + fee;
-    const total = c.scan.balance(asset);
-    if (target > total) throw new Error(`You need ${show(target, sym)} with the fee. You have ${show(total, sym)}.`);
+    const total = c.scan.readyBalance(asset);
+    if (target > total) throw new Error(`You need ${show(target, sym)} with the fee. ${show(total, sym)} is ready to use.`);
     const inputs = fixed ?? chooseNotes(mine, target);
     if (!inputs) throw new Error('This amount needs more than two of your notes. Merge notes under Notes, then try again.');
     step('Making the proof on this device');
     const tx = await buildTransaction({ chainId: c.d.chainId, pool: c.d.pool, keys: c.keys, tree: c.scan.tree, asset, inputs, fee, relayer: now?.address, ...extra }, artifacts);
     tx.proof.commitments.forEach((x) => madeHere.add(x));
+    if (later && now && delay) {
+      const at = pickTime(delay);
+      step('Handing it to the relayer');
+      await c.book.schedule(now, tx, { at, kind: extra.pay ? 'pay' : 'withdraw', asset, amount: (extra.pay?.amount ?? extra.withdraw!).toString(), to: later }, inputs, c.scan);
+      await c.refresh();
+      return { hash: null, tx, at };
+    }
     step(direct ? 'Confirm in your wallet' : 'The relayer is sending it');
-    const hash = direct ? await sendDirect(c.client, c.d, c.wallet!, tx) : await sendRelayed(now!.url, tx);
+    const hash = direct ? await sendDirect(c.client, c.d, c.wallet!, tx) : await sendRelayed(now!, tx);
     await c.refresh();
-    return { hash, tx };
+    return { hash, tx, at: 0 };
   };
   const Route = (
     <div className="stack">
@@ -289,7 +309,12 @@ function useSpend(c: Ctx) {
       {direct && <WalletRow c={c} />}
     </div>
   );
-  return { spend, feeOf, Route, relayer, direct };
+  const When = !direct && (
+    <label>When it leaves<select value={delay} onChange={(e) => setDelay(Number(e.target.value))}>
+      <option value={0}>Right away</option><option value={3600}>In 1 to 1.5 hours</option><option value={21_600}>In 6 to 9 hours</option><option value={86_400}>In 1 to 1.5 days</option><option value={259_200}>In 3 to 4.5 days</option>
+    </select><small>{delay ? 'At a random time in that range, and you can close this page. Until then the notes it uses are reserved, change included, and the relayer knows the details.' : 'Time gives people away. Waiting makes it harder to match this with something you did today.'}</small></label>
+  );
+  return { spend, feeOf, Route, When, relayer, direct };
 }
 
 const Summary = ({ rows }: { rows: [string, string][] }) => (
@@ -301,7 +326,7 @@ function Pay({ c }: { c: Ctx }) {
   return (
     <section className="pane">
       <h2>{many ? 'Pay many people' : 'Pay someone inside'}</h2>
-      <p>{many ? 'One line per person. Each payment is its own transaction with its own fee, so nobody can see that they belong together, except by their timing.' : 'They need their own Hollowoak balance. Nobody else learns who paid, who received, or how much.'}</p>
+      <p>{many ? 'One line per person, inside the pool or at any 0x address. Each payment is its own transaction, so only their timing can show that they belong together.' : 'They need their own Hollowoak balance. Nobody else learns who paid, who received, or how much.'}</p>
       {many ? <PayMany c={c} /> : <PayOne c={c} />}
       <p style={{ marginTop: 26 }}><button className="link" onClick={() => setMany(!many)}>{many ? 'Pay one person' : 'Pay many people at once'}</button></p>
     </section>
@@ -313,6 +338,9 @@ function receiptFor(c: Ctx, sent: Note) {
   const index = c.scan.tree.leaves.indexOf(commitment(sent));
   return JSON.stringify(signReceipt(makeReceipt(c.d.chainId, c.d.pool, index, sent), c.keys));
 }
+
+const when = (at: number) => new Date(at * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const leaves = (at: number) => `It leaves around ${when(at)}. You can close this page. See or cancel it under Overview.`;
 
 function PayOne({ c }: { c: Ctx }) {
   const [code, setCode] = useState(c.request?.code ?? '');
@@ -330,7 +358,8 @@ function PayOne({ c }: { c: Ctx }) {
       e.preventDefault();
       run(async (step) => {
         const amount = parse(text, sym);
-        const { tx } = await s.spend(sym, { pay: { to: to!, amount } }, step);
+        const { tx, at } = await s.spend(sym, { pay: { to: to!, amount } }, step, undefined, code);
+        if (at) { setText(''); setCode(''); return { kind: 'good', text: leaves(at) }; }
         const sent = tx.notes.find((n) => n.owner === to!.owner && n.amount === amount)!;
         const receipt = receiptFor(c, sent);
         setText(''); setCode('');
@@ -346,6 +375,7 @@ function PayOne({ c }: { c: Ctx }) {
       {to && <div className={`say ${self ? 'warn' : ''}`}><span className="finger">{codeWords(to)}</span><br />{self ? 'This is your own code.' : 'Call them and check that they see the same six words.'}</div>}
       <Amount {...{ text, setText, sym, setSym }} />
       <Summary rows={[['Relayer fee', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym), sym) : 'Unknown'], ['What the chain shows', s.direct ? 'Your wallet, no amount' : 'The fee and its asset']]} />
+      {s.When}
       {s.Route}
       <div className="row"><button className="btn" disabled={busy || !to || !text}>Pay privately</button></div>
       <Message say={say} />
@@ -359,15 +389,19 @@ function PayMany({ c }: { c: Ctx }) {
   const [list, setList] = useState('');
   const [sym, setSym] = useState<Symbol_>('USDG');
   const [receipts, setReceipts] = useState<string[]>([]);
+  const [pauses, setPauses] = useState(false);
   const s = useSpend(c);
   const { say, busy, run } = useAction();
   const rows = list.split('\n').map((x) => x.trim()).filter(Boolean).map((line) => {
     try {
-      const m = /^([\d.]+)[\s,;]+(oak1\S+)$/.exec(line);
-      if (!m) throw new Error('Write the amount, a space, then the code.');
-      return { amount: parse(m[1], sym), to: decodeCode(m[2]), error: '' };
+      const m = /^([\d.]+)[\s,;]+(oak1\S+|0x[0-9a-fA-F]{40})$/.exec(line);
+      if (!m) throw new Error('Write the amount, a space, then a code or an 0x address.');
+      const amount = parse(m[1], sym);
+      if (m[2].startsWith('oak1')) return { amount, to: decodeCode(m[2]), out: null, error: '' };
+      if (!isAddress(m[2]) || BigInt(m[2]) === 0n) throw new Error('That address has a typo.');
+      return { amount, to: null, out: m[2], error: '' };
     } catch (e) {
-      return { amount: 0n, to: null, error: (e as Error).message };
+      return { amount: 0n, to: null, out: null, error: (e as Error).message };
     }
   });
   const bad = rows.some((x) => x.error) || rows.length > MANY;
@@ -376,14 +410,19 @@ function PayMany({ c }: { c: Ctx }) {
     <form onSubmit={(e) => {
       e.preventDefault();
       run(async (step) => {
-        const have = c.scan.balance(c.assetOf(sym));
-        if (total > have) throw new Error(`You need ${show(total, sym)} with fees. You have ${show(have, sym)}.`);
+        const have = c.scan.readyBalance(c.assetOf(sym));
+        if (total > have) throw new Error(`You need ${show(total, sym)} with fees. ${show(have, sym)} is ready to use.`);
         const done: string[] = [];
         setReceipts([]);
         for (const [i, row] of rows.entries()) {
           try {
-            const { tx } = await s.spend(sym, { pay: { to: row.to!, amount: row.amount } }, (t) => step(`Payment ${i + 1} of ${rows.length}: ${t}`));
-            done.push(receiptFor(c, tx.notes.find((n) => n.owner === row.to!.owner && n.amount === row.amount)!));
+            if (pauses && i) {
+              const [x] = crypto.getRandomValues(new Uint32Array(1));
+              for (let left = 20 + (x % 160); left > 0; left--) { step(`Payment ${i + 1} of ${rows.length} leaves in ${left} seconds. Keep this page open.`); await new Promise((ok) => setTimeout(ok, 1000)); }
+            }
+            const what = row.out ? { withdraw: row.amount, recipient: row.out as Hex } : { pay: { to: row.to!, amount: row.amount } };
+            const { tx } = await s.spend(sym, what, (t) => step(`Payment ${i + 1} of ${rows.length}: ${t}`));
+            if (row.to) done.push(receiptFor(c, tx.notes.find((n) => n.owner === row.to!.owner && n.amount === row.amount)!));
             setReceipts([...done]);
           } catch (err) {
             setList(list.split('\n').map((x) => x.trim()).filter(Boolean).slice(i).join('\n'));
@@ -391,15 +430,16 @@ function PayMany({ c }: { c: Ctx }) {
           }
         }
         setList('');
-        return { kind: 'good', text: `All ${done.length} payments went out.` };
+        return { kind: 'good', text: `All ${rows.length} payments went out.` };
       });
     }}>
       <label>Asset<select value={sym} onChange={(e) => setSym(e.target.value as Symbol_)}><option>USDG</option><option>ETH</option></select></label>
-      <label>Payments<textarea style={{ minHeight: 190, whiteSpace: 'pre', overflowX: 'auto' }} wrap="off" spellCheck={false} placeholder={'25 oak1…\n40.5 oak1…'} value={list} disabled={busy} onChange={(e) => setList(e.target.value)} /><small>Amount, a space, then the payment code. {MANY} lines at most.</small></label>
-      {rows.length > 0 && <ul className="list">{rows.map((x, i) => <li key={i}><span>{x.to ? codeWords(x.to) : `Line ${i + 1}`}</span><strong>{x.error || show(x.amount, sym)}</strong></li>)}</ul>}
+      <label>Payments<textarea style={{ minHeight: 190, whiteSpace: 'pre', overflowX: 'auto' }} wrap="off" spellCheck={false} placeholder={'25 oak1…\n40.5 0x…'} value={list} disabled={busy} onChange={(e) => setList(e.target.value)} /><small>Amount, a space, then a payment code or an 0x address. {MANY} lines at most.</small></label>
+      {rows.length > 0 && <ul className="list">{rows.map((x, i) => <li key={i}><span>{x.to ? codeWords(x.to) : x.out ? <span className="mono">{x.out.slice(0, 8)}…{x.out.slice(-6)}</span> : `Line ${i + 1}`}{!x.error && <span className="hint"> {x.to ? 'private' : 'address and amount are public'}</span>}</span><strong>{x.error || show(x.amount, sym)}</strong></li>)}</ul>}
       <Summary rows={[['Fees', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym) * BigInt(rows.length), sym) : 'Unknown'], ['Total', bad ? 'Fix the lines first' : show(total, sym)]]} />
+      <label className="check"><input type="checkbox" checked={pauses} onChange={(e) => setPauses(e.target.checked)} /><span>Random pauses between payments<br /><small>Up to three minutes each, so they do not look like one batch.</small></span></label>
       {s.Route}
-      <div className="row"><button className="btn" disabled={busy || bad || !rows.length}>Pay {rows.length || ''} privately</button>{receipts.length > 0 && <Copy text={`[${receipts.join(',\n')}]`}>{`Copy ${receipts.length} receipts`}</Copy>}</div>
+      <div className="row"><button className="btn" disabled={busy || bad || !rows.length}>Pay {rows.length || ''}</button>{receipts.length > 0 && <Copy text={`[${receipts.join(',\n')}]`}>{`Copy ${receipts.length} receipts`}</Copy>}</div>
       <Message say={say} />
     </form>
   );
@@ -430,15 +470,18 @@ function Withdraw({ c }: { c: Ctx }) {
         run(async (step) => {
           const v = parse(text, sym);
           if (!isAddress(to) || BigInt(to) === 0n) throw new Error('Enter a full address that starts with 0x.');
-          await s.spend(sym, { withdraw: v, recipient: to }, step);
+          const { at } = await s.spend(sym, { withdraw: v, recipient: to }, step, undefined, to);
           setText('');
+          if (at) return { kind: 'good', text: leaves(at) };
           return { kind: 'good', text: `${show(v, sym)} went to ${to.slice(0, 8)}…${to.slice(-6)}.` };
         });
       }}>
         <label>Receiving address<input className="mono" spellCheck={false} placeholder="0x…" value={to} onChange={(e) => setTo(e.target.value.trim())} />{linked && <small>This is the wallet you deposit from. Use a new address to keep them apart.</small>}</label>
-        <Amount {...{ text, setText, sym, setSym }} hint={`Private balance ${show(c.scan.balance(asset), sym)}`} />
+        <Amount {...{ text, setText, sym, setSym }} hint={`${show(c.scan.readyBalance(asset), sym)} is ready to use.`} />
+        <Common sym={sym} pick={setText} />
         {risk && <div className="say warn">{risk}</div>}
         <Summary rows={[['Relayer fee', s.direct ? 'None' : s.relayer ? show(s.feeOf(sym), sym) : 'Unknown'], ['Leaves your balance', amount === null ? 'Enter an amount' : show(amount + s.feeOf(sym), sym)]]} />
+        {s.When}
         {s.Route}
         <div className="row"><button className="btn" disabled={busy || !to || !text}>Withdraw</button></div>
         <Message say={say} />
@@ -525,11 +568,11 @@ function Activity({ c }: { c: Ctx }) {
   const { say, busy, run } = useAction();
   const all = [...c.scan.history].reverse();
   const merge = (sym: Symbol_) => run(async (step) => {
-    const two = c.scan.notes.filter((n) => symOf(n) === sym).sort((a, b) => (a.amount > b.amount ? -1 : 1)).slice(0, 2);
+    const two = c.scan.ready.filter((n) => symOf(n) === sym).sort((a, b) => (a.amount > b.amount ? -1 : 1)).slice(0, 2);
     await s.spend(sym, {}, step, two);
     return { kind: 'good', text: 'Merged into one note.' };
   });
-  const mergeable = (['USDG', 'ETH'] as const).filter((x) => c.scan.notes.filter((n) => symOf(n) === x).length > 1);
+  const mergeable = (['USDG', 'ETH'] as const).filter((x) => c.scan.ready.filter((n) => symOf(n) === x).length > 1);
   return (
     <section className="pane">
       <h2>Your notes</h2>
@@ -561,6 +604,8 @@ function Safety({ c }: { c: Ctx }) {
   const [shown, setShown] = useState(false);
   const a = useAction();
   const b = useAction();
+  const e2 = useAction();
+  const [rpc, setRpc] = useState(ownRpc());
   const look = useCallback(() => {
     c.scan.verified().then(setRoot, () => setRoot(false));
     relayerInfo(c.d).then(setRelayer, () => setRelayer(null));
@@ -610,14 +655,100 @@ function Safety({ c }: { c: Ctx }) {
           <div className="row"><button className="btn quiet small">Save</button></div>
         </form>
         <Message say={b.say} />
+
+        <h3 style={{ marginTop: 22 }}>Your own RPC</h3>
+        <form onSubmit={(e) => { e.preventDefault(); e2.run(async () => { await setOwnRpc(rpc.trim(), c.d.chainId); return { kind: 'good', text: 'Saved. Reload this page to use it.' }; }); }}>
+          <label>Address<input className="mono" spellCheck={false} placeholder="https://" value={rpc} onChange={(e) => setRpc(e.target.value)} /><small>The app reads the pool through it. The provider sees your IP address. Leave it empty for the public one.</small></label>
+          <div className="row"><button className="btn quiet small" disabled={e2.busy}>Save</button></div>
+        </form>
+        <Message say={e2.say} />
       </div>
     </section>
   );
 }
 
-const TABS = { Deposit, Pay, Withdraw, Receive, Notes: Activity, Safety };
+function Waiting({ c }: { c: Ctx }) {
+  const [states, setStates] = useState<Record<string, JobState | null>>({});
+  const { say, busy, run } = useAction();
+  const list = c.book.list;
+  useEffect(() => {
+    const ask = () => list.forEach((j) => c.book.status(j, c.d).then((x) => setStates((o) => ({ ...o, [j.ticket]: x }))));
+    ask();
+    const t = setInterval(ask, 20_000);
+    return () => clearInterval(t);
+  }, [list]);
+  if (!list.length && !say) return null;
+  const word = (j: Job) => {
+    const x = states[j.ticket];
+    if (x === undefined) return 'Checking';
+    if (x === null) return 'The relayer does not answer';
+    return x.state === 'waiting' ? `leaves around ${when(j.at)}` : x.state === 'failed' ? `Did not leave. ${x.error ?? ''}` : 'Sent, waiting for the chain';
+  };
+  return (
+    <div className="stack block">
+      <h3>Leaving later</h3>
+      <ul className="list">{list.map((j) => (
+        <li key={j.ticket}><span>{show(BigInt(j.amount), symOf(j as never))} to <span className="mono">{j.to.slice(0, 10)}…{j.to.slice(-4)}</span><br /><span className="hint">{word(j)}</span></span>
+          <button className="btn quiet small" disabled={busy} onClick={() => run(async (step) => {
+            if (states[j.ticket] === null) {
+              await c.book.remove(j.ticket, c.scan);
+              await c.refresh();
+              return { kind: 'good', text: 'The notes are free. Use them soon: until you do, that relayer could still send the old payment.' };
+            }
+            step('Asking the relayer');
+            const state = await c.book.cancel(j, c.d, c.scan);
+            await c.refresh();
+            if (state === 'sent') throw new Error('Too late, it has already left.');
+            return { kind: 'good', text: 'Cancelled. The notes are free again.' };
+          })}>{states[j.ticket] === null ? 'Free the notes' : states[j.ticket]?.state === 'failed' ? 'Clear' : 'Cancel'}</button></li>
+      ))}</ul>
+      <Message say={say} />
+    </div>
+  );
+}
 
-function useScan(d: Deployment, keys: Entry) {
+function Overview({ c }: { c: Ctx }) {
+  const last = [...c.scan.history].reverse().slice(0, 5);
+  const moves = c.scan.movements;
+  const inside = (s: Symbol_) => moves.filter((m) => BigInt(m.asset) === BigInt(c.assetOf(s))).reduce((t, m) => t + m.amount - m.fee, 0n);
+  const count = (f: (m: (typeof moves)[number]) => boolean) => moves.filter(f).length;
+  return (
+    <section className="pane">
+      <h2>{last.length ? 'Your balance at a glance' : 'Three steps to a private balance'}</h2>
+      {!last.length && (
+        <ol className="steps">
+          <li><div><strong>Put funds in, or get paid</strong><p>A deposit is public. A payment to your code is not.</p></div><span className="row"><button className="btn small" onClick={() => c.go('Deposit')}>Deposit</button><button className="btn quiet small" onClick={() => c.go('Receive')}>Get paid</button></span></li>
+          <li><div><strong>Let others join</strong><p>You hide among the other deposits. Hours are better than minutes.</p></div></li>
+          <li><div><strong>Pay or withdraw</strong><p>The relayer sends it, so your wallet does not appear.</p></div></li>
+        </ol>
+      )}
+      <Waiting c={c} />
+      {last.length > 0 && (
+        <div className="stack block">
+          <h3>Latest notes</h3>
+          <ul className="list">{last.map((n) => <li key={n.index}><span>{show(n.amount, symOf(n))}{n.spent && <span className="hint"> spent</span>}</span>
+            {c.d.explorer && n.tx ? <a href={`${c.d.explorer}/tx/${n.tx}`} target="_blank" rel="noreferrer noopener">note {n.index}</a> : <span className="hint">note {n.index}</span>}</li>)}</ul>
+          <div className="row"><button className="btn small" onClick={() => c.go('Pay')}>Pay</button><button className="btn quiet small" onClick={() => c.go('Withdraw')}>Withdraw</button><button className="link" onClick={() => c.go('Notes')}>All notes</button></div>
+        </div>
+      )}
+      <div className="stack block">
+        <h3>The pool</h3>
+        <Summary rows={[
+          ['Held for everyone', `${show(inside('USDG'), 'USDG')}, ${show(inside('ETH'), 'ETH')}`],
+          ['Deposits', String(count((m) => m.amount > 0n))],
+          ['Withdrawals', String(count((m) => m.amount < 0n))],
+          ['Private payments and merges', String(count((m) => m.amount === 0n))],
+        ]} />
+        <p className="hint">Counted on this device from the chain. Nobody can pause this pool or change it.{c.d.explorer && <> <a href={`${c.d.explorer}/address/${c.d.pool}`} target="_blank" rel="noreferrer noopener">See the contract</a></>}</p>
+      </div>
+    </section>
+  );
+}
+
+const TABS = { Overview, Deposit, Pay, Withdraw, Receive, Notes: Activity, Safety };
+type Tab = 'Overview' | 'Deposit' | 'Pay' | 'Withdraw' | 'Receive' | 'Notes' | 'Safety';
+
+function useScan(d: Deployment, keys: Entry, book?: JobBook) {
   const client = useRef(clientOf(d)).current;
   const scan = useRef<Scanner>(null as never);
   scan.current ??= new Scanner(client, d.pool, BigInt(d.block), keys, browserStore);
@@ -629,6 +760,10 @@ function useScan(d: Deployment, keys: Entry) {
     const had = s.history.length;
     try {
       await s.sync();
+      if (book) {
+        if (first.current) await book.load(s);
+        for (const j of book.list) if (book.isOver(j, s)) await book.remove(j.ticket, s);
+      }
       const fresh = s.history.slice(had).filter((n) => !madeHere.has(s.tree.leaves[n.index]));
       if (first.current) first.current = false;
       else if (fresh.length) setNews(`You received ${fresh.map((n) => show(n.amount, symOf(n))).join(' and ')}.`);
@@ -651,17 +786,19 @@ function useScan(d: Deployment, keys: Entry) {
 const madeHere = new Set<bigint>();
 
 function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () => void; request: PayRequest | null }) {
-  const { client, scan, state, news, setNews, refresh } = useScan(d, keys);
+  const book = useRef<JobBook>(null as never);
+  book.current ??= new JobBook(browserStore, d.pool, keys);
+  const { client, scan, state, news, setNews, refresh } = useScan(d, keys, book.current);
   const [wallet, setWallet] = useState<Wallet | null>(null);
-  const [tab, setTab] = useState<keyof typeof TABS>(request ? 'Pay' : 'Deposit');
-  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet }).current;
+  const [tab, setTab] = useState<Tab>(request ? 'Pay' : 'Overview');
+  const c = useRef({ d, client, keys, scan, refresh, request, assetOf: (s: Symbol_) => (s === 'ETH' ? ETH : (d.token.toLowerCase() as Hex)), setWallet, book: book.current, go: setTab }).current;
   const Pane = TABS[tab];
   const count = scan.movements.filter((m) => m.amount > 0n).length;
   return (
     <main className="wrap desk">
       <aside className="side">
         {(['USDG', 'ETH'] as const).map((s) => (
-          <div className="bal" key={s}><span>Private {s}</span><strong>{state === 'reading' ? 'Reading' : show(scan.balance(c.assetOf(s)), s).replace(` ${s}`, '')}</strong></div>
+          <div className="bal" key={s}><span>Private {s}</span><strong>{state === 'reading' ? 'Reading' : show(scan.balance(c.assetOf(s)), s).replace(` ${s}`, '')}</strong>{scan.readyBalance(c.assetOf(s)) !== scan.balance(c.assetOf(s)) && <small>{show(scan.readyBalance(c.assetOf(s)), s)} ready</small>}</div>
         ))}
         {news && <div className="say good full" role="status" style={{ marginTop: 18 }}>{news} <button className="link" onClick={() => setNews('')}>OK</button></div>}
         <p>{state === 'offline' ? 'No connection to the chain. The balance may be old.' : `${count} deposit${count === 1 ? '' : 's'} so far. More deposits give everyone more cover.`}</p>
@@ -669,7 +806,7 @@ function Desk({ d, keys, lock, request }: { d: Deployment; keys: Keys; lock: () 
         <p className="full"><button className="link" onClick={lock}>Lock</button></p>
       </aside>
       <div>
-        <div className="tabs" role="tablist">{(Object.keys(TABS) as (keyof typeof TABS)[]).map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}</button>)}</div>
+        <div className="tabs" role="tablist">{(Object.keys(TABS) as Tab[]).map((t) => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}</button>)}</div>
         <Pane key={tab} c={{ ...c, wallet }} />
       </div>
     </main>

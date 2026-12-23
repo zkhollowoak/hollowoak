@@ -299,3 +299,39 @@ export function sealCache(text: string, view: Uint8Array): Uint8Array {
 
 export const openCache = (box: Uint8Array, view: Uint8Array) =>
   new TextDecoder().decode(xchacha20poly1305(cacheKey(view), box.slice(0, 24)).decrypt(box.slice(24)));
+
+// ---- sealed requests -----------------------------------------------------------------------------
+
+const BOX_BYTES = 8192;
+const BOX_AAD = enc.encode('hollowoak/request/v1');
+
+/**
+ * Seals a request to a relayer's X-Wing key, so whoever carries or records the connection cannot read it.
+ * Every box has the same size, so a delayed request looks like any other.
+ */
+export function sealRequest(text: string, pub: Uint8Array): string {
+  const body = enc.encode(text);
+  if (body.length > BOX_BYTES - 4) throw new Error('The request is too large.');
+  const plain = concat(toBytes(BigInt(body.length), 4), body, new Uint8Array(BOX_BYTES - 4 - body.length));
+  const { cipherText, sharedSecret } = xwing.encapsulate(pub);
+  const nonce = randomBytes(24);
+  return b64(concat(cipherText, nonce, xchacha20poly1305(sharedSecret, nonce, BOX_AAD).encrypt(plain)));
+}
+
+export function openRequest(box: string, seed: Uint8Array): string {
+  const raw = unb64(box);
+  if (raw.length !== KEM_CT + 24 + BOX_BYTES + 16) throw new Error('Bad box.');
+  const key = xwing.decapsulate(raw.slice(0, KEM_CT), seed);
+  const plain = xchacha20poly1305(key, raw.slice(KEM_CT, KEM_CT + 24), BOX_AAD).decrypt(raw.slice(KEM_CT + 24));
+  const n = Number(fromBytes(plain.slice(0, 4)));
+  if (n > BOX_BYTES - 4) throw new Error('Bad box.');
+  return new TextDecoder().decode(plain.slice(4, 4 + n));
+}
+
+/** The relayer's X-Wing key, made from its own secret so there is one thing to back up. */
+export function relayerSeal(secret: Uint8Array) {
+  const seed = hkdf(sha256, secret, undefined, enc.encode('hollowoak/relayer-seal/v1'), 32);
+  return { seed, pub: xwing.keygen(seed).publicKey };
+}
+
+export const digest = (hex: string) => toHex(sha256(fromHex(hex)));

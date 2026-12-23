@@ -1,5 +1,6 @@
 // One command for a full local setup: chain, contracts, relayer, web app.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { rmSync } from 'node:fs';
 
 const kids: ChildProcess[] = [];
 const run = (args: string[], quiet = false) => {
@@ -25,5 +26,8 @@ for (let i = 0; !(await alive()); i++) {
 }
 const code = await new Promise((r) => run(['--import', 'tsx', 'scripts/deploy.ts', 'local']).on('exit', r));
 if (code) stop();
+// Every run is a new chain, so payments left over from the last one mean nothing.
+process.env.RELAYER_JOBS = 'build/dev-jobs.bin';
+rmSync(process.env.RELAYER_JOBS, { force: true });
 run(['--import', 'tsx', 'relayer/server.ts']);
 run(['node_modules/vite/bin/vite.js', 'web', '--port', process.env.WEB_PORT ?? '5180', '--strictPort']);

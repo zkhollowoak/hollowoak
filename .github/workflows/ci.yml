@@ -1,0 +1,29 @@
+name: checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      # The setup file takes minutes to make and only suits tests, so it can be reused.
+      - uses: actions/cache@v4
+        with:
+          path: build/**/*.ptau
+          key: ptau-${{ hashFiles('circuits/**', 'scripts/build-circuit.mjs', 'package-lock.json') }}
+      - run: npm run circuit
+      - run: npm run contracts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run web:build
+      - run: npm audit --omit=dev

@@ -114,6 +114,23 @@ mount(
       </div>
     </section>
 
+    <section className="pad tour">
+      <div className="wrap">
+        <div className="head">
+          <h2>Pay today. <em>Let it leave on Thursday.</em></h2>
+          <p>Timing gives people away. The relayer can hold a finished payment and send it at a random hour while your computer is off.</p>
+        </div>
+        <img src="/app.webp" alt="The app overview: a balance of 150 USDG, one payment of 50 USDG that leaves later with a cancel button, and a list of notes" loading="lazy" />
+        <dl>
+          <div><dt>Pay ten people at once</dt><dd>Mix private codes with plain 0x addresses, with random pauses between them.</dd></div>
+          <div><dt>Show one payment, not all</dt><dd>A signed receipt opens a single note to a single reader.</dd></div>
+          <div><dt>Leave without us</dt><dd>If the site and the relayer vanish, the command line still gets your funds out.</dd></div>
+          <div><dt>Give an agent an allowance</dt><dd>An AI agent can pay up to your daily limit and never gets the 24 words from our server.</dd></div>
+        </dl>
+        <p className="note">The picture shows a local test chain.</p>
+      </div>
+    </section>
+
     <div className="close">
       <picture>
         <source media="(max-width: 860px)" srcSet="/close-1200.webp" />
